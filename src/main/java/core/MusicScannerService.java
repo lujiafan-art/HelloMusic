@@ -469,6 +469,30 @@ public class MusicScannerService {
         return new ArrayList<>(musicLibrary.values());
     }
 
+    /**
+     * 分页取音乐，按歌曲 ID 稳定排序——排序键固定且确定，保证分页遍历「不重不漏」。
+     * 曲库是 {@link ConcurrentHashMap}，遍历顺序不稳定，直接按 {@code values()} 切片会导致
+     * 相邻两页出现重复或遗漏，故这里显式排序后再切。
+     *
+     * @param offset 起始下标（0 起始；越界时返回空列表）
+     * @param limit  每页条数；{@code <= 0} 表示从 offset 起全部返回
+     * @return {@code {total, offset, limit, items}} 分页结果
+     */
+    public Map<String, Object> pageMusic(int offset, int limit) {
+        List<MusicFile> all = new ArrayList<>(musicLibrary.values());
+        all.sort(Comparator.comparing(MusicFile::getId));
+        int total = all.size();
+        int from = Math.min(offset, total);
+        int to = limit <= 0 ? total : Math.min(total, from + limit);
+        List<MusicFile> items = new ArrayList<>(all.subList(from, to));
+        Map<String, Object> page = new LinkedHashMap<>();
+        page.put("total", total);
+        page.put("offset", offset);
+        page.put("limit", limit);
+        page.put("items", items);
+        return page;
+    }
+
     public Optional<MusicFile> getMusicById(String id) {
         return Optional.ofNullable(musicLibrary.get(id));
     }

@@ -35,7 +35,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * 纯 JDK 启动入口（脱离 Spring Boot）。
  *
- * <p>职责：读取配置 → 装文件日志 → 手动装配对象图 → 启动扫描与队列恢复 → 挂调度器
+ * <p>职责：读取配置 → 装文件日志 → 手动装配对象图 → 启动扫描 → 挂调度器
  * （广播 / 会话巡检 / 曲库重扫）→ 启动 Unix Socket 控制面（本机）与 HTTP 网关
  * （控制面 + 数据面媒体）→ 注册关闭钩子。</p>
  */
@@ -60,7 +60,7 @@ public final class HelloMusicApplication {
         ConfigManager configManager = new ConfigManager(mapper, validator);
         MusicScannerService scannerService = new MusicScannerService(configManager);
         PlaylistService playlistService = new PlaylistService(scannerService, mapper);
-        SessionRegistry sessionRegistry = new SessionRegistry(scannerService, configManager);
+        SessionRegistry sessionRegistry = new SessionRegistry(configManager);
         QueueManager queueManager = new QueueManager(sessionRegistry, scannerService, playlistService, configManager);
         ProgressMapper progressMapper = new ProgressMapper();
 
@@ -69,13 +69,12 @@ public final class HelloMusicApplication {
                 new ThreadPoolExecutor.CallerRunsPolicy());
         PreloadService preloadService = new PreloadService(scannerService, executor);
         PlaybackEngine playbackEngine = new PlaybackEngine(sessionRegistry, scannerService,
-                configManager, queueManager, progressMapper, preloadService);
+                configManager, progressMapper, preloadService);
         PlaybackService playbackService = new PlaybackService(sessionRegistry, playbackEngine, queueManager);
         BroadcastService broadcastService = new BroadcastService(configManager, scannerService, mapper);
 
-        // ===== 启动扫描 + 恢复队列（替代原 @PostConstruct / ApplicationReadyEvent） =====
+        // ===== 启动扫描（替代原 @PostConstruct / ApplicationReadyEvent） =====
         scannerService.initScan();
-        sessionRegistry.restoreDefaultSessionQueue();
 
         // ===== 调度器：广播 / 会话巡检 / 曲库重扫（替代原 @Scheduled） =====
         ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(3, r -> {
@@ -164,7 +163,7 @@ public final class HelloMusicApplication {
             return null;
         }
         try {
-            return new ObjectMapper().readTree(configFile);
+            return Json.newMapper().readTree(configFile);
         } catch (Exception e) {
             System.err.println("⚠️  读取 hellomusic-config.json 失败，将使用默认配置: " + e.getMessage());
             return null;

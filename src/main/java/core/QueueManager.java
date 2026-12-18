@@ -26,12 +26,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 播放队列管理：加载 / 追加 / 清空 / 落盘。
+ * 播放队列管理：加载 / 追加 / 清空。
  *
  * <p>原 {@link PlaybackService} 里的队列职责抽到本类。会话与播放状态从
- * {@link SessionRegistry} 取用；队列上限与「是否自动保存列表」均来自 {@link ConfigManager}；
- * 落盘也走 {@link ConfigManager}。切歌后需要落盘时，由 {@link PlaybackEngine} 回调
- * {@link #persistQueue(String)}。</p>
+ * {@link SessionRegistry} 取用；队列上限来自 {@link ConfigManager}。</p>
  */
 public class QueueManager {
 
@@ -72,7 +70,6 @@ public class QueueManager {
         int dropped = existing.size() - validIds.size();
         PlaybackSession session = sessions.playbackSession(sessionId);
         session.setPlaylist(validIds);
-        persistQueue(sessionId);
         if (invalid > 0) {
             log.info("加载播放列表时跳过 " + invalid + " 首（曲库中不存在或 ID 为 null）");
         }
@@ -135,8 +132,6 @@ public class QueueManager {
         AddResult result = session.addIfAbsent(musicId, max);
         if (result == AddResult.QUEUE_FULL) {
             log.warn("队列已达上限 " + max + " 首，忽略本次添加: " + musicId);
-        } else if (result == AddResult.ADDED) {
-            persistQueue(sessionId);
         }
         return result;
     }
@@ -144,7 +139,6 @@ public class QueueManager {
     // 清空队列
     public void clearQueue(String sessionId) {
         sessions.playbackSession(sessionId).clear();
-        persistQueue(sessionId);
     }
 
     // 获取播放队列信息
@@ -168,19 +162,5 @@ public class QueueManager {
     // 获取播放队列（仅ID列表）
     public List<String> getQueue(String sessionId) {
         return sessions.playbackSession(sessionId).getPlaylist();
-    }
-
-    /** 把当前播放队列与播放位置落盘，供重启后恢复（见 {@link ConfigManager#savePlaybackQueue}）。
-     *  仅起始会话（0 号）持久化；前端独立会话为临时会话，不写盘。 */
-    void persistQueue(String sessionId) {
-        if (!sessions.isStartSession(sessionId)) {
-            return; // 临时前端会话不持久化队列
-        }
-        // 「是否自动保存列表」= 0 时完全不落盘，重启后不恢复现场
-        if (!configManager.isAutoSaveQueue()) {
-            return;
-        }
-        PlaybackSession session = sessions.playbackSession();
-        configManager.savePlaybackQueue(session.getPlaylist(), session.getCurrentIndex());
     }
 }

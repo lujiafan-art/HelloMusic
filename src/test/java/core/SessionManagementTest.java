@@ -18,12 +18,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SessionManagementTest {
@@ -37,12 +37,15 @@ class SessionManagementTest {
     }
 
     static class FakeConfig extends ConfigManager {
-        FakeConfig() { super(new ObjectMapper(), Validation.buildDefaultValidatorFactory().getValidator()); }
-        @Override public List<String> getPlaybackQueue() { return null; }
-        @Override public int getCurrentIndex() { return 0; }
+        private final boolean heartbeat;
+        FakeConfig() { this(true); }
+        FakeConfig(boolean heartbeat) {
+            super(new ObjectMapper(), Validation.buildDefaultValidatorFactory().getValidator());
+            this.heartbeat = heartbeat;
+        }
         @Override public String getLastPlayMode() { return "FORWARD"; }
-        @Override public void savePlaybackQueue(List<String> ids, int index) {}
         @Override public void savePlayMode(String mode) {}
+        @Override public boolean isEnableHeartbeat() { return heartbeat; }
     }
 
     private static MusicFile song(String id, int dur) {
@@ -57,13 +60,25 @@ class SessionManagementTest {
     private PlaybackService svc;
 
     private void newService() {
+        newService(true);
+    }
+
+    private void newService(boolean heartbeat) {
         FakeScanner s = new FakeScanner();
         s.add(song("A", 100));
-        FakeConfig cfg = new FakeConfig();
-        registry = new SessionRegistry(s, cfg);
+        s.add(song("B", 100));
+        FakeConfig cfg = new FakeConfig(heartbeat);
+        registry = new SessionRegistry(cfg);
         QueueManager qm = new QueueManager(registry, s, new PlaylistService(s, new ObjectMapper()), cfg);
-        PlaybackEngine engine = new PlaybackEngine(registry, s, cfg, qm, new ProgressMapper(), new PreloadService(s));
+        PlaybackEngine engine = new PlaybackEngine(registry, s, cfg, new ProgressMapper(), new PreloadService(s));
         svc = new PlaybackService(registry, engine, qm);
+    }
+
+    /** 读取内部自建默认会话的令牌（仅测试用于按令牌回拨心跳）。 */
+    private String defaultToken() throws Exception {
+        Field f = SessionRegistry.class.getDeclaredField("defaultSessionToken");
+        f.setAccessible(true);
+        return (String) f.get(registry);
     }
 
     /** 回拨某会话的心跳时间，模拟「已 N 毫秒未上报心跳」。 */
@@ -78,50 +93,33 @@ class SessionManagementTest {
         hb.set(cs, System.currentTimeMillis() - msAgo);
     }
 
-    /** 读取空闲 ID 池（仅测试用于校验一致性）。 */
-    @SuppressWarnings("unchecked")
-    private Set<Integer> freePool() throws Exception {
-        Field f = SessionRegistry.class.getDeclaredField("freeSessionIds");
-        f.setAccessible(true);
-        return (Set<Integer>) f.get(registry);
-    }
-
-    /** 读取会话 map（仅测试用于校验一致性）。 */
-    @SuppressWarnings("unchecked")
-    private Map<String, ClientSession> sessionMap() throws Exception {
-        Field f = SessionRegistry.class.getDeclaredField("sessions");
-        f.setAccessible(true);
-        return (Map<String, ClientSession>) f.get(registry);
-    }
-
     @Test
-    void connectReturnsSessionIdAndHeartbeatKeepsAlive() {
+    void connectReturnsSessionTokenAndHeartbeatKeepsAlive() {
         newService();
         Map<String, Object> r = svc.connect("127.0.0.1", "127.0.0.1");
-        String id = (String) r.get("sessionId");
-        assertNotNull(id, "connect 应返回 sessionId");
-        assertEquals("0", id, "首个连接应分配到起始会话 0");
+        String token = (String) r.get("sessionId");
+        assertNotNull(token, "connect 应返回 sessionId（令牌）");
+        assertEquals(32, token.length(), "令牌应为 32 位十六进制");
+        assertFalse("0".equals(token), "令牌不应是可预测的固定值");
         assertEquals("connected", r.get("status"));
         assertEquals(60_000L, r.get("heartbeatIntervalMs"));
 
-        assertTrue(svc.heartbeat(id), "有效会话心跳应成功");
-        assertEquals("alive", svc.sessionStatus(id).get("status"));
+        assertTrue(svc.heartbeat(token), "有效会话心跳应成功");
+        assertEquals("alive", svc.sessionStatus(token).get("status"));
     }
 
     @Test
-    void sessionIdsAreSequentialAndReuseSmallestFree() {
+    void sessionTokensAreUniqueAndNotReused() {
         newService();
-        String id0 = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
-        String id1 = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
-        String id2 = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
-        assertEquals("0", id0);
-        assertEquals("1", id1);
-        assertEquals("2", id2);
+        String t0 = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
+        String t1 = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
+        String t2 = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
+        assertFalse(t0.equals(t1) || t1.equals(t2) || t0.equals(t2), "三个连接的令牌应互不相同");
 
-        // 断开中间的 1 号，下一个连接应复用「小于最大已分配数字」的最小空闲数字 1
-        svc.disconnect(id1);
-        String reused = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
-        assertEquals("1", reused, "应复用最小空闲数字 1");
+        // 断开 t1 后再连接：新令牌不复用旧令牌（消除旧端持有旧 ID 串台的可能）
+        svc.disconnect(t1);
+        String t3 = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
+        assertFalse(t3.equals(t1), "断开后的令牌不应被复用");
     }
 
     @Test
@@ -133,11 +131,42 @@ class SessionManagementTest {
     }
 
     @Test
-    void legacyStartSessionCannotBeDisconnected() {
+    void defaultSessionCannotBeDisconnected() {
         newService();
-        // 起始会话在未被真实客户端占用前（legacy 兜底）不可被断开
+        // 默认会话（"0"）不可被断开：它仅供未带令牌的请求共用
         assertFalse(svc.disconnect("0"));
         assertFalse(svc.disconnect("default"), "兼容别名同样不可断开");
+    }
+
+    @Test
+    void disconnectUnknownTokenThrowsUnknownSession() {
+        newService();
+        // disconnect 无效令牌应与 heartbeat / session.status 一致（404 unknown_session），
+        // 而不是静默返回 false 被误映射为 400 cannot_disconnect。
+        assertThrows(SessionRegistry.UnknownSessionException.class,
+                () -> svc.disconnect("ffffffffffffffffffffffffffffffff"),
+                "disconnect 无效令牌应抛 UnknownSessionException，由命令层映射为 404");
+    }
+
+    @Test
+    void unknownTokenIsRejectedInsteadOfFallingBackToDefaultSession() {
+        newService();
+        assertThrows(SessionRegistry.UnknownSessionException.class,
+                () -> svc.getProgress("ffffffffffffffffffffffffffffffff"),
+                "携带无效令牌应被拒绝，而非静默落到默认会话");
+    }
+
+    @Test
+    void tokenSessionsAreIsolatedFromEachOther() {
+        newService();
+        String a = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
+        String b = (String) svc.connect("127.0.0.1", "127.0.0.1").get("sessionId");
+
+        svc.loadPlaylist(List.of("A"), a);
+        svc.loadPlaylist(List.of("A", "B"), b);
+
+        assertEquals(List.of("A"), svc.getQueue(a), "会话 a 的队列不应被会话 b 影响");
+        assertEquals(List.of("A", "B"), svc.getQueue(b), "会话 b 的队列不应被会话 a 影响");
     }
 
     @Test
@@ -166,20 +195,32 @@ class SessionManagementTest {
     }
 
     @Test
-    void legacyStartSessionNeverGovernedBySweep() throws Exception {
+    void defaultSessionNeverGovernedBySweep() throws Exception {
         newService();
-        // 即便把 0 号的心跳回拨到很久以前，扫描也不应删除它（legacy 兜底不治理）
-        backdateHeartbeat("0", 200_000L);
+        // 即便把内部默认会话的心跳回拨到很久以前，扫描也不应删除它（默认会话不治理）
+        backdateHeartbeat(defaultToken(), 200_000L);
         svc.inspectSessions();
         assertEquals("alive", svc.sessionStatus("0").get("status"),
-                "legacy 起始会话不参与心跳治理，不应被删除");
+                "默认会话不参与心跳治理，不应被删除");
     }
 
     @Test
-    void concurrentConnectDisconnectNeverLeavesIdDoubleOwned() throws Exception {
-        // 修复 startSession() 懒重建的 ID 冲突窗口：连接（分配+注册）与断开（移除+释放）
-        // 必须各自原子完成，否则 0 号会陷入「既被 legacy 占用、又躺在空闲池」的双重占用，
-        // 导致下一个连接把 0 号二次分配。这里用并发压力 + 最终一致性断言锁死该不变式。
+    void compatModeReturnsZeroAndRoutesToDefaultSession() {
+        newService(false);
+        Map<String, Object> r = svc.connect("127.0.0.1", "127.0.0.1");
+        assertEquals("0", r.get("sessionId"), "兼容模式对外应返回固定代号 \"0\"");
+        assertEquals(false, r.get("heartbeatEnabled"));
+
+        // 兼容模式下所有命令都路由到内部自建默认会话，sessionId 参数被忽略
+        svc.loadPlaylist(List.of("A"), "ignored-session-id");
+        assertEquals(List.of("A"), svc.getQueue("0"), "兼容模式请求应落到默认会话");
+        assertEquals("alive", svc.sessionStatus("0").get("status"));
+    }
+
+    @Test
+    void concurrentConnectDisconnectIsSafe() throws Exception {
+        // 令牌化后不再有「空闲数字池复用」的双重占用窗口；这里用并发压力锁死
+        // 「并发 connect / heartbeat / disconnect 不抛异常」这一基本安全不变式。
         newService();
         int threads = 8;
         int rounds = 150;
@@ -196,8 +237,7 @@ class SessionManagementTest {
                         if (i % 3 == 0) {
                             svc.disconnect(id);
                         }
-                        // 触发起始会话懒重建（0 号被释放后走 startSession 路径）
-                        svc.getProgress("0");
+                        svc.getProgress("0"); // 默认会话始终可用
                     }
                 } catch (Throwable e) {
                     failure.compareAndSet(null, e);
@@ -211,13 +251,5 @@ class SessionManagementTest {
             w.join();
         }
         assertNull(failure.get(), () -> "并发连接/断开不应抛异常: " + failure.get());
-
-        // 最终一致性：空闲池与占用 map 不相交——否则存在「同一 ID 被双重占用」
-        Set<Integer> free = freePool();
-        Map<String, ClientSession> sessions = sessionMap();
-        for (Integer id : free) {
-            assertFalse(sessions.containsKey(String.valueOf(id)),
-                    "空闲池中的 ID 不应仍被会话占用（双重占用）: " + id);
-        }
     }
 }

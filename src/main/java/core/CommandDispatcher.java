@@ -22,6 +22,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -49,7 +51,8 @@ import java.util.concurrent.ExecutorService;
  *       {@code progress} / {@code next} / {@code previous}</li>
  *   <li>队列：{@code load.all} / {@code select} / {@code load} / {@code load.playlist} /
  *       {@code queue} / {@code queue.clear} / {@code queue.add} / {@code queue.add.batch}</li>
- *   <li>音乐库：{@code music} / {@code music.get} / {@code search} / {@code artist} / {@code artists}</li>
+ *   <li>音乐库：{@code music} / {@code music.page} / {@code music.get} / {@code search} /
+ *       {@code artist} / {@code artists}</li>
  *   <li>歌单：{@code playlists} / {@code playlist.get} / {@code playlist.create} /
  *       {@code playlist.update} / {@code playlist.delete} / {@code playlist.add} /
  *       {@code playlist.add.batch} / {@code playlist.remove} / {@code playlist.clear} /
@@ -59,6 +62,8 @@ import java.util.concurrent.ExecutorService;
  * </ul>
  */
 public class CommandDispatcher {
+
+    private static final Logger log = LoggerFactory.getLogger(CommandDispatcher.class);
 
     private final PlaybackService playbackService;
     private final PlaylistService playlistService;
@@ -147,6 +152,7 @@ public class CommandDispatcher {
 
                 // ===== 音乐库 =====
                 case "music" -> ok(scannerService.getAllMusic());
+                case "music.page" -> musicPage(request);
                 case "music.get" -> musicGet(request);
                 case "search" -> search(request);
                 case "artist" -> byArtist(request);
@@ -175,10 +181,15 @@ public class CommandDispatcher {
                 default -> error(400, "未知命令: " + cmd);
             };
             return data;
+        } catch (SessionRegistry.UnknownSessionException e) {
+            return error(404, "unknown_session");
         } catch (IllegalArgumentException e) {
             return error(400, e.getMessage());
         } catch (RuntimeException e) {
-            return error(500, "服务端错误: " + e.getMessage());
+            // 内部异常细节只进日志，不外泄给客户端：避免把文件路径、堆栈片段等敏感信息
+            // 回显到响应里（此前直接拼接 e.getMessage()，可能被用来探测服务器内部结构）。
+            log.error("处理命令 " + cmd + " 时发生内部错误", e);
+            return error(500, "服务端内部错误");
         }
     }
 
@@ -409,6 +420,20 @@ public class CommandDispatcher {
     }
 
     // ===== 音乐库 =====
+
+    private Map<String, Object> musicPage(JsonNode req) {
+        Integer offsetRaw = integer(req, "offset");
+        Integer limitRaw = integer(req, "limit");
+        int offset = offsetRaw != null ? offsetRaw : 0;
+        int limit = limitRaw != null ? limitRaw : 0;
+        if (offset < 0) {
+            return error(400, "offset 不能为负");
+        }
+        if (limit < 0) {
+            return error(400, "limit 不能为负");
+        }
+        return ok(scannerService.pageMusic(offset, limit));
+    }
 
     private Map<String, Object> musicGet(JsonNode req) {
         String id = text(req, "id");

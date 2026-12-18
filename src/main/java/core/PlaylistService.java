@@ -130,17 +130,30 @@ public class PlaylistService {
         return playlist;
     }
 
-    // 更新播放列表
+    /**
+     * 更新播放列表（改名 / 改描述）。
+     *
+     * <p>与 {@link Playlist} 的「无实际变更不刷新 {@code updatedAt}」约定对齐：只有当
+     * {@code name} 或 {@code description} 真正改变时才刷新更新时间并落盘。纯空白 {@code name}
+     * 视为「不更新」（与 {@code playlist.create} 的空白校验一致）；{@code description} 传
+     * {@code null} 表示不更新、传空串表示清空描述（有意义的变更）。</p>
+     */
     public synchronized Playlist updatePlaylist(String id, String name, String description) {
         Playlist playlist = playlists.get(id);
         if (playlist == null) {
             return null;
         }
-        if (name != null && !name.isEmpty()) {
+        boolean changed = false;
+        if (name != null && !name.trim().isEmpty() && !name.equals(playlist.getName())) {
             playlist.setName(name);
+            changed = true;
         }
-        if (description != null) {
+        if (description != null && !description.equals(playlist.getDescription())) {
             playlist.setDescription(description);
+            changed = true;
+        }
+        if (!changed) {
+            return playlist; // 无实际变更：不刷新 updatedAt、不落盘
         }
         playlist.setUpdatedAt(LocalDateTime.now());
         savePlaylists();

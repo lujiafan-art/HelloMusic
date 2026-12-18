@@ -53,8 +53,6 @@ class PlaybackServiceTest {
 
     /** 把配置读写改成纯内存，避免触达磁盘上的 hellomusic-config.json。 */
     static class FakeConfig extends ConfigManager {
-        private List<String> queue;
-        private int currentIndex;
         private String lastPlayMode = "FORWARD";
         private int maxQueueSize = ConfigManager.DEFAULT_MAX_QUEUE;
 
@@ -68,24 +66,8 @@ class PlaybackServiceTest {
         }
 
         @Override
-        public List<String> getPlaybackQueue() {
-            return queue;
-        }
-
-        @Override
-        public int getCurrentIndex() {
-            return currentIndex;
-        }
-
-        @Override
         public String getLastPlayMode() {
             return lastPlayMode;
-        }
-
-        @Override
-        public void savePlaybackQueue(List<String> ids, int index) {
-            this.queue = ids;
-            this.currentIndex = index;
         }
 
         @Override
@@ -128,10 +110,10 @@ class PlaybackServiceTest {
     private PlaybackService newService(MusicScannerService scanner, int maxQueueSize) {
         FakeConfig cfg = new FakeConfig();
         cfg.maxQueueSize = maxQueueSize;
-        SessionRegistry registry = new SessionRegistry(scanner, cfg);
+        SessionRegistry registry = new SessionRegistry(cfg);
         QueueManager queueManager = new QueueManager(registry, scanner,
                 new PlaylistService(scanner, new ObjectMapper()), cfg);
-        PlaybackEngine engine = new PlaybackEngine(registry, scanner, cfg, queueManager,
+        PlaybackEngine engine = new PlaybackEngine(registry, scanner, cfg,
                 new ProgressMapper(), new PreloadService(scanner));
         return new PlaybackService(registry, engine, queueManager);
     }

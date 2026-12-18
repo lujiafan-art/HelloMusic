@@ -56,7 +56,7 @@ public class ConfigManager {
     /** {@code scanThreads} 的上限，避免把机器压垮（也避免配置写错一个 0 就开 1000 个线程）。 */
     public static final int MAX_SCAN_THREADS = 64;
 
-    // ===== 用户选项（原 UserConfig 的 7 个开关式选项迁入此处，单一 JSON 配置统一管理） =====
+    // ===== 用户选项（原 UserConfig 的 6 个开关式选项迁入此处，单一 JSON 配置统一管理） =====
 
     /** 播放队列最多容纳的歌曲数，超出部分在加载/添加时被丢弃。 */
     public static final int DEFAULT_MAX_QUEUE = 200;
@@ -176,7 +176,6 @@ public class ConfigManager {
         // 元素级回退后统一剔除被标记的 null 项；整列都被剔除则置 null，交由 mergeInto 补默认
         candidate.supportedExtensions = stripNulls(candidate.supportedExtensions);
         candidate.musicPaths = stripNulls(candidate.musicPaths);
-        candidate.playbackQueue = stripNulls(candidate.playbackQueue);
     }
 
     /** 解析集合元素下标，形如 {@code musicPaths[1]} → 1；解析失败返回 -1（不剔除）。 */
@@ -193,7 +192,6 @@ public class ConfigManager {
         List<String> list = switch (field) {
             case "supportedExtensions" -> config.supportedExtensions;
             case "musicPaths" -> config.musicPaths;
-            case "playbackQueue" -> config.playbackQueue;
             default -> null;
         };
         if (list != null && idx >= 0 && idx < list.size()) {
@@ -220,9 +218,7 @@ public class ConfigManager {
             case "supportedExtensions" -> config.supportedExtensions = null;
             case "serverName" -> config.serverName = null;
             case "lastPlayMode" -> config.lastPlayMode = null;
-            case "currentIndex" -> config.currentIndex = null;
             case "maxQueueSize" -> config.maxQueueSize = null;
-            case "autoSaveQueue" -> config.autoSaveQueue = null;
             case "musicPaths" -> config.musicPaths = null;
             case "enableFileLog" -> config.enableFileLog = null;
             case "logPath" -> config.logPath = null;
@@ -242,11 +238,8 @@ public class ConfigManager {
         defaultConfig.setSupportedExtensions(List.of("mp3", "mkv", "flac", "wav", "m4a", "ogg"));
         defaultConfig.setServerName("HelloMusic");
         defaultConfig.setLastPlayMode("FORWARD");  // 默认播放模式
-        defaultConfig.setPlaybackQueue(new ArrayList<>());  // 空队列
-        defaultConfig.setCurrentIndex(0);
-        // 用户选项默认值（原 UserConfig 的 7 项迁入）
+        // 用户选项默认值（原 UserConfig 的 6 项迁入）
         defaultConfig.setMaxQueueSize(DEFAULT_MAX_QUEUE);
-        defaultConfig.setAutoSaveQueue(0);
         defaultConfig.setMusicPaths(new ArrayList<>(List.of(DEFAULT_MUSIC_PATH)));
         defaultConfig.setEnableFileLog(0);
         defaultConfig.setLogPath(DEFAULT_LOG_PATH);
@@ -338,11 +331,7 @@ public class ConfigManager {
                 ? patch.supportedExtensions : base.supportedExtensions);
         merged.serverName = patch.serverName != null ? patch.serverName : base.serverName;
         merged.lastPlayMode = patch.lastPlayMode != null ? patch.lastPlayMode : base.lastPlayMode;
-        merged.playbackQueue = copyList(patch.playbackQueue != null
-                ? patch.playbackQueue : base.playbackQueue);
-        merged.currentIndex = patch.currentIndex != null ? patch.currentIndex : base.currentIndex;
         merged.maxQueueSize = patch.maxQueueSize != null ? patch.maxQueueSize : base.maxQueueSize;
-        merged.autoSaveQueue = patch.autoSaveQueue != null ? patch.autoSaveQueue : base.autoSaveQueue;
         merged.musicPaths = copyList(patch.musicPaths != null ? patch.musicPaths : base.musicPaths);
         merged.enableFileLog = patch.enableFileLog != null ? patch.enableFileLog : base.enableFileLog;
         merged.logPath = patch.logPath != null ? patch.logPath : base.logPath;
@@ -375,48 +364,12 @@ public class ConfigManager {
         return config.getLastPlayMode() != null ? config.getLastPlayMode() : "FORWARD";
     }
 
-    // ========== 新增：播放队列持久化 ==========
-
-    /**
-     * 把当前播放队列（歌曲 ID 列表）与播放位置（队列下标）写入配置文件，重启后由
-     * {@link #getPlaybackQueue()} / {@link #getCurrentIndex()} 读回，恢复上次听歌现场。
-     *
-     * <p>走与 {@link #savePlayMode} 相同的「局部 patch + mergeInto + 原子写盘」语义，
-     * 不会冲掉其它配置项，也不与并发的 {@code setConfig} 互相覆盖。</p>
-     */
-    public void savePlaybackQueue(List<String> ids, int index) {
-        synchronized (writeLock) {
-            Config patch = new Config();
-            patch.setPlaybackQueue(new ArrayList<>(ids));
-            patch.setCurrentIndex(index);
-            this.config = mergeInto(this.config, patch);
-            saveConfig();
-        }
-    }
-
-    /** 读取持久化的播放队列；未保存过则返回空列表（非 {@code null}，便于调用方直接遍历）。 */
-    public List<String> getPlaybackQueue() {
-        List<String> q = config.getPlaybackQueue();
-        return q != null ? q : new ArrayList<>();
-    }
-
-    /** 读取持久化的播放位置（队列下标）；未保存过则返回 0。 */
-    public int getCurrentIndex() {
-        Integer i = config.getCurrentIndex();
-        return i != null ? i : 0;
-    }
-
     // ========== 用户选项解析型访问器（原 UserConfig 的职责并入此处） ==========
 
     /** 队列最大歌曲数；未配置时回退默认 {@link #DEFAULT_MAX_QUEUE}。 */
     public int getMaxQueueSize() {
         Integer v = config.getMaxQueueSize();
         return v != null ? v : DEFAULT_MAX_QUEUE;
-    }
-
-    /** 是否自动保存播放列表；未配置时回退默认关闭（0）。 */
-    public boolean isAutoSaveQueue() {
-        return flag(config.getAutoSaveQueue(), false);
     }
 
     /** 是否启用心跳包；未配置时回退默认开启（1）。 */
@@ -553,31 +506,12 @@ public class ConfigManager {
                 message = "播放模式只支持 FORWARD / REVERSE / SINGLE / SHUFFLE")
         private String lastPlayMode;  // 新增：保存上次播放模式
 
-        /** 持久化的播放队列（歌曲 ID 列表）；重启后恢复，避免每次都要重新载入。 */
-        private List<String> playbackQueue;
-
-        /**
-         * 持久化的当前播放位置（队列下标）；与 {@link #playbackQueue} 一起在重启后恢复。
-         *
-         * <p>只校验下界（下标不能为负）。上界依赖 {@link #playbackQueue} 的长度，无法用固定
-         * {@code @Max} 静态表达，故此处不设上限——越界值（大于队列长度）由
-         * {@link PlaybackSession#setCurrentIndex(int)} 兜底：它仅在「队列非空且
-         * {@code 0 <= index < size}」时生效，越界被静默忽略，不会导致运行时越界。</p>
-         */
-        @Min(value = 0, message = "播放位置下标不能为负数")
-        private Integer currentIndex;  // 用包装类型：null 表示「未显式保存」，mergeInto 时保留旧值
-
-        // ===== 用户选项（原 UserConfig 的 7 项迁入，均为「对 null 宽容」的约束） =====
+        // ===== 用户选项（原 UserConfig 的 6 项迁入，均为「对 null 宽容」的约束） =====
 
         /** 播放队列最多容纳的歌曲数。 */
         @Min(value = 1, message = "队列最大音乐数取值范围为 1-100000")
         @Max(value = 100000, message = "队列最大音乐数取值范围为 1-100000")
         private Integer maxQueueSize;
-
-        /** 是否把播放队列自动落盘（重启后恢复）。0=否（默认），1=是。 */
-        @Min(value = 0, message = "是否自动保存列表只能为 0 或 1")
-        @Max(value = 1, message = "是否自动保存列表只能为 0 或 1")
-        private Integer autoSaveQueue;
 
         /** 扫描并读取音乐文件的目录列表；至少一个，元素不能是空白字符串。 */
         @Size(min = 1, message = "读取音乐的位置不能为空")
@@ -629,14 +563,8 @@ public class ConfigManager {
         public void setServerName(String serverName) { this.serverName = serverName; }
         public String getLastPlayMode() { return lastPlayMode; }
         public void setLastPlayMode(String lastPlayMode) { this.lastPlayMode = lastPlayMode; }
-        public List<String> getPlaybackQueue() { return playbackQueue; }
-        public void setPlaybackQueue(List<String> playbackQueue) { this.playbackQueue = playbackQueue; }
-        public Integer getCurrentIndex() { return currentIndex; }
-        public void setCurrentIndex(Integer currentIndex) { this.currentIndex = currentIndex; }
         public Integer getMaxQueueSize() { return maxQueueSize; }
         public void setMaxQueueSize(Integer maxQueueSize) { this.maxQueueSize = maxQueueSize; }
-        public Integer getAutoSaveQueue() { return autoSaveQueue; }
-        public void setAutoSaveQueue(Integer autoSaveQueue) { this.autoSaveQueue = autoSaveQueue; }
         public List<String> getMusicPaths() { return musicPaths; }
         public void setMusicPaths(List<String> musicPaths) { this.musicPaths = musicPaths; }
         public Integer getEnableFileLog() { return enableFileLog; }

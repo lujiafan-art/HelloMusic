@@ -28,8 +28,7 @@ import java.util.Map;
  * 播放控制引擎：play / pause / seek / next / previous / 播放模式。
  *
  * <p>原 {@link PlaybackService} 里的播放控制职责抽到本类。会话状态取自
- * {@link SessionRegistry}，进度快照委托 {@link ProgressMapper} 组装，切歌 / 选播
- * 需要落盘队列时回调 {@link QueueManager#persistQueue(String)}。</p>
+ * {@link SessionRegistry}，进度快照委托 {@link ProgressMapper} 组装。</p>
  *
  * <p><b>不持有时钟。</b>播放位置归客户端（浏览器用 audio.currentTime），本引擎不推算
  * 「现在播到第几秒」；{@code play}/{@code pause}/{@code seek} 只把歌曲时长作为元数据记录
@@ -42,7 +41,6 @@ public class PlaybackEngine {
     private final SessionRegistry sessions;
     private final MusicScannerService scannerService;
     private final ConfigManager configManager;
-    private final QueueManager queueManager;
     private final ProgressMapper progressMapper;
     // 用于「准备」阶段预载歌曲首段缓冲以加速播放（恒非 null）
     private final PreloadService preloadService;
@@ -50,13 +48,11 @@ public class PlaybackEngine {
     public PlaybackEngine(SessionRegistry sessions,
                           MusicScannerService scannerService,
                           ConfigManager configManager,
-                          QueueManager queueManager,
                           ProgressMapper progressMapper,
                           PreloadService preloadService) {
         this.sessions = sessions;
         this.scannerService = scannerService;
         this.configManager = configManager;
-        this.queueManager = queueManager;
         this.progressMapper = progressMapper;
         this.preloadService = preloadService;
     }
@@ -114,18 +110,10 @@ public class PlaybackEngine {
      */
     private MusicFile advanceAndCommit(String sessionId, boolean forward) {
         PlaybackSession session = sessions.playbackSession(sessionId);
-        String beforeId = session.getCurrentSong();
-        int sizeBefore = session.getSize();
         MusicFile song = forward ? session.advanceToNextResolved(this::resolve)
                                  : session.advanceToPreviousResolved(this::resolve);
         if (song == null) {
             return null; // 队列为空，或已全部被清理为幽灵项（此时队列已被清空）
-        }
-        boolean removedGhost = session.getSize() < sizeBefore; // 本次顺手清理了幽灵项
-        boolean positionChanged = !song.getId().equals(beforeId);
-        // 播放位置变了，或队列因清理幽灵项而缩短，都落盘以便重启恢复
-        if (removedGhost || positionChanged) {
-            queueManager.persistQueue(sessionId);
         }
         syncDuration(session, song);
         return song;
@@ -158,7 +146,7 @@ public class PlaybackEngine {
      * 开始 / 恢复播放（供 Web 客户端）。返回当前歌曲元数据快照。位置归客户端，服务端不推算。
      *
      * @param durationOverride 当前歌曲时长（秒）；为 {@code null} 时自动从元数据取
-     * @param sessionId 会话 ID；为 {@code null} 时回退到起始会话（0 号）
+     * @param sessionId 会话 ID；为 {@code null} 时回退到默认会话（"0"）
      * @return 进度快照；队列为空时返回 {@code null}
      */
     public Map<String, Object> play(Integer durationOverride, String sessionId) {
@@ -170,7 +158,7 @@ public class PlaybackEngine {
      * 否则追加到队尾——<strong>绝不</strong>清空或替换现有队列）。返回 ready 快照。
      *
      * @param musicId 目标歌曲 ID
-     * @param sessionId 会话 ID；为 {@code null} 时回退到起始会话（0 号）
+     * @param sessionId 会话 ID；为 {@code null} 时回退到默认会话（"0"）
      * @return ready 快照（含 {@code status="ready"}、songId、duration 等）；歌曲不存在返回 {@code null}
      */
     public Map<String, Object> prepare(String musicId, String sessionId) {
@@ -185,7 +173,6 @@ public class PlaybackEngine {
         session.setCurrentIndex(idx);
         MusicFile song = getCurrentSong(sessionId);
         long dur = (song != null && song.getMetadata() != null) ? song.getMetadata().getDuration() : 0;
-        queueManager.persistQueue(sessionId);
         // 预载入歌曲开头一部分到内存，加速客户端一旦开始播放时的首段流式。
         // 预缓冲失败不影响后续播放，退化为普通流式。
         try {
@@ -205,7 +192,7 @@ public class PlaybackEngine {
 
     /** 暂停播放。位置归客户端，服务端不持有时钟——此处仅返回当前歌曲元数据快照，不做状态改动。
      * 队列为空时返回 {@code null}（与 {@link #play} 对齐）。
-     * @param sessionId 会话 ID；为 {@code null} 时回退到起始会话（0 号） */
+     * @param sessionId 会话 ID；为 {@code null} 时回退到默认会话（"0"） */
     public Map<String, Object> pause(String sessionId) {
         PlaybackSession session = sessions.playbackSession(sessionId);
         MusicFile current = getCurrentSong(sessionId);
@@ -220,7 +207,7 @@ public class PlaybackEngine {
      * 不会替换或清空队列里的其它歌曲（修复「点曲库歌曲会把整个队列清空」的问题）。
      * 返回当前歌曲元数据快照；歌曲不存在时返回 {@code null}。
      *
-     * @param sessionId 会话 ID；为 {@code null} 时回退到起始会话（0 号）
+     * @param sessionId 会话 ID；为 {@code null} 时回退到默认会话（"0"）
      */
     public Map<String, Object> playSongById(String id, String sessionId) {
         if (scannerService.getMusicById(id).isEmpty()) {
@@ -232,7 +219,6 @@ public class PlaybackEngine {
         session.setCurrentIndex(idx);
         MusicFile song = resolveCurrent(session);
         syncDuration(session, song); // 仅记录元数据时长
-        queueManager.persistQueue(sessionId);
         try {
             preloadService.preload(id);
         } catch (Exception ignored) {
@@ -246,7 +232,7 @@ public class PlaybackEngine {
      * 仅返回当前歌曲元数据快照。
      *
      * @param positionSeconds 目标位置（秒，向下取整为 0）
-     * @param sessionId 会话 ID；为 {@code null} 时回退到起始会话（0 号）
+     * @param sessionId 会话 ID；为 {@code null} 时回退到默认会话（"0"）
      */
     public Map<String, Object> seek(int positionSeconds, String sessionId) {
         PlaybackSession session = sessions.playbackSession(sessionId);
@@ -261,7 +247,7 @@ public class PlaybackEngine {
      * 组装「当前播放进度」快照，供前端展示。仅含歌曲元数据（不含实时位置），
      * 因为位置归客户端（浏览器用 audio.currentTime）。
      *
-     * @param sessionId 会话 ID；为 {@code null} 时回退到起始会话（0 号）
+     * @param sessionId 会话 ID；为 {@code null} 时回退到默认会话（"0"）
      */
     public Map<String, Object> getProgress(String sessionId) {
         PlaybackSession session = sessions.playbackSession(sessionId);
@@ -285,7 +271,7 @@ public class PlaybackEngine {
         }
     }
 
-    /** 把当前播放模式写回配置文件，使其在重启后保留。仅起始会话（0 号）持久化。 */
+    /** 把当前播放模式写回配置文件，使其在重启后保留。仅默认会话（"0"）持久化。 */
     private void persistMode(String sessionId, PlayMode mode) {
         if (!sessions.isStartSession(sessionId)) {
             return;

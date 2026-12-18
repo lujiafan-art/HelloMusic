@@ -55,9 +55,8 @@ class ConfigManagerTest {
         config.setSupportedExtensions(new ArrayList<>(List.of("mp3", "flac")));
         config.setServerName("HelloMusic");
         config.setLastPlayMode("FORWARD");
-        // 用户选项（原 UserConfig 的 7 项迁入）
+        // 用户选项（原 UserConfig 的 6 项迁入）
         config.setMaxQueueSize(500);
-        config.setAutoSaveQueue(1);
         config.setMusicPaths(new ArrayList<>(List.of("~/Music", "/mnt/nas")));
         config.setEnableFileLog(1);
         config.setLogPath("/var/log/hellomusic");
@@ -97,7 +96,6 @@ class ConfigManagerTest {
         assertEquals(List.of("mp3", "flac"), merged.getSupportedExtensions());
         assertEquals("FORWARD", merged.getLastPlayMode());
         assertEquals(Integer.valueOf(500), merged.getMaxQueueSize(), "未提交的用户选项应保留原值");
-        assertEquals(Integer.valueOf(1), merged.getAutoSaveQueue());
         assertEquals(List.of("~/Music", "/mnt/nas"), merged.getMusicPaths());
         assertEquals(Integer.valueOf(0), merged.getEnableHeartbeat());
         assertEquals("/run/hellomusic.sock", merged.getUnixSocketPath(), "未提交的 Unix Socket 路径应保留原值");
@@ -129,7 +127,6 @@ class ConfigManagerTest {
     void userOptionFieldsOverrideCurrentValues() {
         ConfigManager.Config patch = emptyPatch();
         patch.setMaxQueueSize(50);
-        patch.setAutoSaveQueue(0);
         patch.setMusicPaths(new ArrayList<>(List.of("/srv/music")));
         patch.setEnableFileLog(0);
         patch.setLogPath("/tmp/logs");
@@ -139,7 +136,6 @@ class ConfigManagerTest {
         ConfigManager.Config merged = ConfigManager.mergeInto(existingConfig(), patch);
 
         assertEquals(Integer.valueOf(50), merged.getMaxQueueSize());
-        assertEquals(Integer.valueOf(0), merged.getAutoSaveQueue());
         assertEquals(List.of("/srv/music"), merged.getMusicPaths());
         assertEquals(Integer.valueOf(0), merged.getEnableFileLog());
         assertEquals("/tmp/logs", merged.getLogPath());
@@ -230,14 +226,11 @@ class ConfigManagerTest {
 
     @Test
     void rejectsNonBinarySwitches() {
-        ConfigManager.Config autoSave = emptyPatch();
-        autoSave.setAutoSaveQueue(2);
         ConfigManager.Config fileLog = emptyPatch();
         fileLog.setEnableFileLog(7);
         ConfigManager.Config heartbeat = emptyPatch();
         heartbeat.setEnableHeartbeat(-1);
 
-        assertTrue(violates(validate(autoSave), "autoSaveQueue"));
         assertTrue(violates(validate(fileLog), "enableFileLog"));
         assertTrue(violates(validate(heartbeat), "enableHeartbeat"));
     }
@@ -290,40 +283,5 @@ class ConfigManagerTest {
 
         assertTrue(violates(validate(bad), "lastPlayMode"));
         assertTrue(validate(lowerCase).isEmpty(), "播放模式应忽略大小写");
-    }
-
-    @Test
-    void rejectsNegativeCurrentIndex() {
-        ConfigManager.Config negative = emptyPatch();
-        negative.setCurrentIndex(-1);
-        assertTrue(violates(validate(negative), "currentIndex"), "播放位置下标不能为负");
-
-        // 上界依赖队列长度，无法用固定 @Max 静态表达：越界（大于队列长度）不在此处拦下，
-        // 由 PlaybackSession.setCurrentIndex 在运行时兜底（静默忽略，不会越界）。
-        ConfigManager.Config oversized = emptyPatch();
-        oversized.setCurrentIndex(99_999);
-        assertTrue(validate(oversized).isEmpty(), "上界无法静态表达，越界由 setCurrentIndex 兜底");
-    }
-
-    // ========== 播放队列持久化字段 ==========
-
-    @Test
-    void playbackQueueFieldsMergeLikeOtherFields() {
-        ConfigManager.Config base = existingConfig();
-        base.setPlaybackQueue(new ArrayList<>(List.of("x", "y")));
-        base.setCurrentIndex(1);
-
-        // 显式提供时覆盖
-        ConfigManager.Config patch = emptyPatch();
-        patch.setPlaybackQueue(new ArrayList<>(List.of("a", "b", "c")));
-        patch.setCurrentIndex(2);
-        ConfigManager.Config merged = ConfigManager.mergeInto(base, patch);
-        assertEquals(List.of("a", "b", "c"), merged.getPlaybackQueue());
-        assertEquals(Integer.valueOf(2), merged.getCurrentIndex());
-
-        // 未提供时保留旧值（持久化队列不与其它字段更新互相覆盖）
-        ConfigManager.Config mergedKeep = ConfigManager.mergeInto(base, emptyPatch());
-        assertEquals(List.of("x", "y"), mergedKeep.getPlaybackQueue());
-        assertEquals(Integer.valueOf(1), mergedKeep.getCurrentIndex());
     }
 }

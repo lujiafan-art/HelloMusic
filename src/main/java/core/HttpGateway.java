@@ -27,7 +27,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
@@ -126,7 +125,7 @@ public class HttpGateway {
         // 跨域：浏览器跨源调用控制面时会先发 OPTIONS 预检
         exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
         exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "POST, OPTIONS");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization");
         exchange.getResponseHeaders().set("Access-Control-Max-Age", "86400");
 
         if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -230,14 +229,18 @@ public class HttpGateway {
         String rangeHeader = exchange.getRequestHeaders().getFirst("Range");
 
         if (rangeHeader == null) {
-            // 无 Range → 流式返回完整文件
+            // 无 Range → 流式返回完整文件。Content-Length 取自本次打开的文件句柄，
+            // 与随后 transferTo 读的是同一份，避免「先 file.length() 再另开流」之间
+            // 文件被替换导致声明长度与实际字节数不一致。
             exchange.getResponseHeaders().set("Content-Type", contentType);
             exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
             exchange.getResponseHeaders().set("X-File-Name", musicFile.getFileName());
-            exchange.sendResponseHeaders(200, fileLength);
-            try (InputStream in = new java.io.FileInputStream(file);
-                 OutputStream out = exchange.getResponseBody()) {
-                in.transferTo(out);
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                long size = in.getChannel().size();
+                exchange.sendResponseHeaders(200, size);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    in.transferTo(out);
+                }
             }
             return;
         }

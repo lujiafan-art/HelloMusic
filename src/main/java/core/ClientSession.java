@@ -28,8 +28,9 @@ package core;
  *   <li>服务端定时扫描：心跳超时记为 stale（仅记录日志），超过删除阈值则结束并移除该会话。</li>
  * </ul>
  *
- * 起始会话（数字 ID {@code "0"}）在尚未被真实客户端占用前，作为「未带 {@code sessionId}」
- * 与「兼容模式（enableHeartbeat=0）」的兼容兜底，不参与心跳治理（永不因超时暂停或删除）。
+ * 此外，服务端在启动时内部自建一个「默认客户端」会话（对外代号 {@code "0"}），供「未带
+ * {@code sessionId}」与「兼容模式（enableHeartbeat=0）」的请求共用；它不参与心跳治理
+ * （永不因超时暂停或删除）、也不可主动断开。
  */
 public class ClientSession {
 
@@ -37,6 +38,8 @@ public class ClientSession {
     private final PlaybackSession playback;
     private final String clientIp;     // 客户端自报的 IP（本机为 127.0.0.1，而非 localhost）
     private final String remoteAddr;   // 服务端从请求中观测到的真实对端地址
+    /** 是否为服务端内部自建的「内置客户端」（对外代号 "0"）：不可断开、不参与心跳治理。 */
+    private final boolean builtin;
     private final long createEpoch;
     // volatile：心跳线程（touch）与巡检线程（inspectSessions 读）分属不同线程，
     // 无同步屏障的话巡检可能读到陈旧时间戳，把「刚心跳过」的会话误判为超时。
@@ -44,10 +47,15 @@ public class ClientSession {
     private volatile boolean connected;
 
     public ClientSession(String sessionId, String clientIp, String remoteAddr) {
+        this(sessionId, clientIp, remoteAddr, false);
+    }
+
+    public ClientSession(String sessionId, String clientIp, String remoteAddr, boolean builtin) {
         this.sessionId = sessionId;
         this.playback = new PlaybackSession();
         this.clientIp = clientIp;
         this.remoteAddr = remoteAddr;
+        this.builtin = builtin;
         long now = System.currentTimeMillis();
         this.createEpoch = now;
         this.lastHeartbeatEpoch = now;
@@ -68,6 +76,11 @@ public class ClientSession {
 
     public String getRemoteAddr() {
         return remoteAddr;
+    }
+
+    /** 是否为服务端内部自建的「内置客户端」（对外代号 "0"）。 */
+    public boolean isBuiltin() {
+        return builtin;
     }
 
     public long getCreateEpoch() {
