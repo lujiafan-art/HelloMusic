@@ -85,11 +85,10 @@
 | 播放控制 | 正向、逆向、单曲循环、随机四种模式，可切换并自动持久化 |
 | 播放队列 | 全部音乐入队、按歌单入队、单曲/批量追加、清空、查看队列状态 |
 | 配置持久化 | 配置与上次播放模式写入 `hellomusic-config.json`，重启不丢 |
-| 队列持久化 | 播放队列与播放位置写入 `hellomusic-config.json`，重启后自动恢复上次听歌现场 |
 | 定时刷新 | 启动时同步扫描一次，之后按 `rescanInterval` 自动重扫（默认 5 分钟）；重扫是增量的，只会处理新增与改动过的文件，也可随时 `scan` 手动重扫 |
 | SHUFFLE 历史 | 随机模式维护播放历史栈，使"上一首"真正回溯（而非重播当前） |
 | 预缓冲加速 | "准备"阶段把歌曲开头 1MB 载入内存（有界 LRU 缓存），首段 Range 请求直接从内存返回，降低起始播放延迟 |
-| 前端会话 / 心跳 | 每个客户端通过「连接」创建独立会话，服务端分配**数字 sessionId**（`0` 起始、递增，会话断开/超时后复用最小空闲数字），各自拥有独立队列；每 1 分钟上报心跳，服务端超时记为 stale（仅记录日志）、超过 3 分钟无响应则结束并删除会话，多端互不串台 |
+| 前端会话 / 心跳 | 每个客户端通过「连接」创建独立会话，服务端下发**高熵随机令牌**作为会话唯一凭证（128-bit 十六进制，不可预测、不复用），各自拥有独立队列、互不串台；每 1 分钟上报心跳，服务端超时记为 stale（仅记录日志）、超过 3 分钟无响应则结束并删除会话 |
 
 ---
 
@@ -189,18 +188,17 @@ print(s.recv(4096).decode())
   "supportedExtensions" : [ "mp3", "mkv", "flac", "wav", "m4a", "ogg" ],
   "serverName" : "HelloMusic",
   "maxQueueSize" : 200,
-  "autoSaveQueue" : 0,
   "musicPaths" : [ "~/Music" ],
   "enableFileLog" : 0,
   "logPath" : "~/.local/share/HelloMusic/logs",
   "enableHeartbeat" : 1,
   "unixSocketPath" : "~/.local/share/HelloMusic/hellomusic.sock",
-  "controlToken" : "",
-  "lastPlayMode" : "FORWARD",
-  "playbackQueue" : [ "9f0c2c6e-...", "1a2b3c4d-..." ],
-  "currentIndex" : 0
+  "controlToken" : null,
+  "lastPlayMode" : "FORWARD"
 }
 ```
+
+> 上例中 `scanThreads` 的值为示意（实际默认取 CPU 核数，见下表）；`controlToken` 默认为 `null`（不启用鉴权）。
 
 | 参数 | 类型 | 默认值 | 生效时机 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -212,7 +210,6 @@ print(s.recv(4096).decode())
 | `supportedExtensions` | String[] | `["mp3","mkv","flac","wav","m4a","ogg"]` | 下次扫描 | 参与扫描的文件扩展名（不含点号，忽略大小写） |
 | `serverName` | String | `"HelloMusic"` | 立即 | 广播中通告的服务器名 |
 | `maxQueueSize` | int | `200` | 加载 / 添加时 | 播放队列上限，超出部分丢弃；取值 1-100000 |
-| `autoSaveQueue` | 0/1 | `0` | 切歌 / 加载时 | 是否把播放队列落盘，重启后恢复上次现场（0=否，1=是） |
 | `musicPaths` | String[] | `["~/Music"]` | 下次扫描 | 扫描并读取音乐文件的目录，可写多个（支持 `~`），路径本身可为目录符号链接；**音乐库目录的唯一来源** |
 | `enableFileLog` | 0/1 | `0` | **需重启** | 是否把日志**额外**写入文件（控制台始终保留；0=否，1=是） |
 | `logPath` | String | `~/.local/share/HelloMusic/logs` | **需重启** | 日志目录，文件名格式 `日期-启动时间.txt` |
@@ -220,8 +217,6 @@ print(s.recv(4096).decode())
 | `unixSocketPath` | String | `~/.local/share/HelloMusic/hellomusic.sock` | **需重启** | Unix Socket 文件路径，本机客户端通过它连接控制面 |
 | `controlToken` | String | 空（不启用） | **需重启** | HTTP 控制面访问令牌（共享密钥）；为空则**不启用鉴权**（向后兼容），配置后客户端须带 `Authorization: Bearer <token>`，否则返回 `401` |
 | `lastPlayMode` | String | `"FORWARD"` | — | 上次播放模式，**由程序自动写回**，不建议手改 |
-| `playbackQueue` | String[] | `[]` | 切歌 / 加载时 | 播放队列（歌曲 ID 列表），**由程序自动写回**，不建议手改 |
-| `currentIndex` | int | `0` | 切歌 / 加载时 | 当前播放位置（队列下标），**由程序自动写回**，不建议手改 |
 
 ### 配置项取值范围
 
@@ -237,7 +232,7 @@ print(s.recv(4096).decode())
 | `serverName` | 不能为空或纯空白 |
 | `lastPlayMode` | `FORWARD` / `REVERSE` / `SINGLE` / `SHUFFLE`（忽略大小写） |
 | `maxQueueSize` | 1 - 100000 |
-| `autoSaveQueue` / `enableFileLog` / `enableHeartbeat` | 0 或 1 |
+| `enableFileLog` / `enableHeartbeat` | 0 或 1 |
 | `musicPaths` | 至少一个，元素不能是空字符串 |
 | `logPath` / `unixSocketPath` | 不能为空或纯空白 |
 
@@ -246,7 +241,7 @@ print(s.recv(4096).decode())
 ### 关于「是否启用心跳包」
 
 - `1`（默认）：客户端每 60 秒上报心跳；服务端每前端一个独立会话，超时记为 stale（仅记录日志），超过 3 分钟无响应则删除该会话。
-- `0`：不建立持续连接。后端**完全放弃会话治理**（不记录 stale、不删除），且**只有一个会话**——内部为起始会话 `0`，对外返回 `default` 作为会话别名；所有前端共用同一份队列，不支持多会话。
+- `0`：不建立持续连接。后端**完全放弃会话治理**（不记录 stale、不删除），且**只有一个会话**——内部自建一个「内置客户端」会话（走与真实前端相同的令牌创建路径，仅多一个 builtin 标记），对外统一返回固定代号 `0`；所有前端共用同一份队列，不支持多会话、也无令牌隔离。
 
 ### 修改配置的两种方式
 
@@ -308,10 +303,12 @@ curl -X POST -H 'Content-Type: application/json' \
 
 | 命令 | 参数 | 说明 |
 | --- | --- | --- |
-| `connect` | `clientIp` | 创建独立会话并返回 `{sessionId, heartbeatIntervalMs, sessionPauseAfterMs, sessionDeleteAfterMs}`；`sessionId` 为数字 ID（`0` 起始、递增、复用最小空闲）。对端地址 `remoteAddr` 由服务端观测记录（HTTP 为对端 IP、Unix Socket 为 `local`），`clientIp` 仅作客户端自报的展示字段 |
+| `connect` | `clientIp` | 创建独立会话并返回 `{status, sessionId, heartbeatEnabled, heartbeatIntervalMs, sessionPauseAfterMs, sessionDeleteAfterMs, serverTime}`；`sessionId` 为服务端下发的高熵随机令牌（128-bit 十六进制，不可预测、不复用），作为会话唯一凭证。对端地址 `remoteAddr` 由服务端观测记录（HTTP 为对端 IP、Unix Socket 为 `local`），`clientIp` 仅作客户端自报的展示字段 |
 | `heartbeat` | `sessionId` | 客户端每 `heartbeatIntervalMs` 上报一次以保活；会话不存在 → 404 |
-| `disconnect` | `sessionId` | 客户端主动**关闭会话**：结束并移除会话（无需等超时），其数字 ID 释放回空闲池供复用 |
+| `disconnect` | `sessionId` | 客户端主动**关闭会话**：结束并移除会话（无需等超时），令牌随即失效、不复用 |
 | `session.status` | `sessionId` | 查询会话存活状态（最后心跳、距上次心跳毫秒、阈值） |
+
+> **`sessionId` 语义**：所有命令的 `sessionId` 字段既可以是 `connect` 下发的随机令牌（操作对应会话），也可以省略或传 `"0"`（回退到内置客户端会话，供不建立会话的裸调用共用）。别名 `"default"` 为**历史遗留、已弃用**（Deprecated），仅作向后兼容保留，新客户端请用 `"0"` 或走 `connect` 令牌流程。携带了**无效令牌**（查不到对应会话）时返回 `404 unknown_session`，**不会**静默回退到默认会话——这是客户端之间互相隔离的关键。
 
 ### 播放模式
 
@@ -370,7 +367,8 @@ curl -X POST -H 'Content-Type: application/json' \
 
 | 命令 | 参数 | 说明 |
 | --- | --- | --- |
-| `music` | — | 全部音乐（**无分页**，一次返回整个库含元数据） |
+| `music` | — | 全部音乐（一次返回整个库含元数据；大库建议用 `music.page` 分页） |
+| `music.page` | `offset`, `limit` | 分页取音乐；`offset` 默认 `0`（起始下标），`limit` 默认 `0`（省略或 `0` = 返回从 `offset` 到末尾的全部）。按歌曲 ID 稳定排序，返回 `{total, offset, limit, items}` |
 | `music.get` | `id` | 单首详情；不存在 → 404 |
 | `search` | `q` | 搜索；`q` 为空 → 400 |
 | `artist` | `artist` | 按艺术家精确匹配（忽略大小写） |
@@ -524,7 +522,7 @@ while True:
 | `SINGLE` | 单曲循环 | 始终停留在当前歌曲 |
 | `SHUFFLE` | 随机播放 | 随机选下一首；队列只有一首时直接返回该首 |
 
-模式变更会立刻写回配置文件，重启后自动恢复。
+默认会话（`sessionId="0"`）的模式变更会立刻写回配置文件，重启后自动恢复；独立令牌会话的模式不持久化（随会话销毁而丢弃）。
 
 随机（SHUFFLE）模式额外维护一个播放历史栈，因此「上一首」能真正回溯到上一首播放过的歌曲（历史用尽前不再重播当前），FORWARD / REVERSE / SINGLE 的「上一首」仍按队列循环位移。
 
@@ -534,7 +532,7 @@ while True:
 
 | 文件 | 生成时机 | 内容 |
 | --- | --- | --- |
-| `hellomusic-config.json` | 首次启动 | 唯一配置文件（服务器字段 + 用户选项 + 上次播放模式 + 播放队列与位置） |
+| `hellomusic-config.json` | 首次启动 | 唯一配置文件（服务器字段 + 用户选项 + 上次播放模式） |
 | `playlists.json` | 首次创建歌单 | 所有歌单及其歌曲 ID 列表、创建/更新时间 |
 
 两者都写在**当前工作目录**，均已在 `.gitignore` 中忽略，不会污染仓库。
@@ -577,7 +575,7 @@ HelloMusic/
 │   ├── PlaybackSession.java         # 单会话队列与游标（线程安全）
 │   ├── ClientSession.java           # 前端会话模型（持有 PlaybackSession + 心跳时间戳 + 客户端 IP）
 │   ├── SessionRegistry.java         # 会话注册表：连接/心跳/断开/巡检
-│   ├── QueueManager.java            # 队列管理：加载/追加/清空/落盘
+│   ├── QueueManager.java            # 队列管理：加载/追加/清空
 │   ├── ProgressMapper.java          # 进度快照组装
 │   ├── PlaybackEngine.java          # 播放引擎：play/pause/seek/next/previous（不持有时钟）
 │   └── PlaybackService.java         # 多会话管理、模式持久化、连接/心跳/超时治理（薄门面）
@@ -585,16 +583,18 @@ HelloMusic/
 │   ├── PlaybackSessionTest.java
 │   ├── PlaylistTest.java
 │   ├── PlaylistJsonTest.java
+│   ├── PlaylistServiceTest.java
 │   ├── JsonFilesTest.java
 │   ├── MetadataExtractorTest.java
 │   ├── Mp3DurationParserTest.java
 │   ├── ConfigManagerTest.java
 │   ├── MusicScannerServiceTest.java
 │   ├── PlaybackServiceTest.java
-│   └── SessionManagementTest.java
-├── .github/workflows/ci.yml         # CI：push / PR 时跑 mvn verify
+│   ├── SessionManagementTest.java
+│   ├── HttpGatewayTest.java
+│   └── UnixSocketServerTest.java
 ├── pom.xml
-├── .gitignore                       # 忽略 target/、IDE 文件与运行时数据
+├── .gitignore                       # 忽略构建产物与运行时数据（hellomusic-config.json、playlists.json）
 ├── LICENSE                          # GPL-3.0 官方全文
 └── README.md
 ```
@@ -642,16 +642,14 @@ HelloMusic/
 
 ```bash
 mvn clean test                          # 运行单元测试
-mvn verify                              # 编译 + 测试 + 打包（与 CI 跑的是同一条命令）
+mvn verify                              # 编译 + 测试 + 打包（本地完整检查）
 mvn test -Dtest=PlaybackSessionTest     # 只跑一个测试类
 java -jar target/HelloMusic.jar         # 运行打包产物
 ```
 
 单测不依赖任何外部资源：不联网、不读宿主机音乐目录、不往项目目录写文件（需要文件系统的用例一律用 JUnit 的 `@TempDir`），因此在干净的机器上可直接复现。
 
-CI 配置见 `.github/workflows/ci.yml`——推送到 `main`/`master` 或提交 PR 时，用 JDK 21 执行 `mvn -B -ntp verify`，依赖走 `~/.m2` 缓存；构建失败时会把 `target/surefire-reports/` 作为产物上传，便于直接查看报告。
-
-测试位于 `src/test/java/core/`，共 10 个测试类：
+测试位于 `src/test/java/core/`，共 13 个测试类：
 
 | 测试类 | 覆盖点 |
 | --- | --- |
@@ -659,12 +657,15 @@ CI 配置见 `.github/workflows/ci.yml`——推送到 `main`/`master` 或提交
 | `PlaylistTest` | 增删的返回值语义、无实际变更时不刷新 `updatedAt`、`musicIds` 为 null 的兜底、`getMusicIds()` 的只读快照语义，以及读线程 × 4 写线程的并发压测（防 `ConcurrentModificationException`） |
 | `JsonFilesTest` | 原子落盘：内容可往返、覆盖是整体替换（旧内容不残留）、不残留临时文件、写入失败时目标文件保持原样 |
 | `PlaylistJsonTest` | 歌单 JSON 序列化往返（含 `LocalDateTime`），守住歌单持久化行为 |
+| `PlaylistServiceTest` | `playlist.update` 无实际变更时不刷新 `updatedAt` 也不落盘；空 / 纯空白 name、null description 不覆盖原歌单名 |
 | `MetadataExtractorTest` | 标签缺失时按「艺术家 - 标题」解析文件名 |
 | `Mp3DurationParserTest` | CBR 估算、Xing(VBR) 头部解析、ID3v2 跳过、异常输入返回 0 |
 | `ConfigManagerTest` | `config.set` 的合并语义（未提交字段保持原值）与字段校验约束（含 7 个用户选项） |
 | `MusicScannerServiceTest` | 递归扫描与扩展名过滤、**并行与串行结果一致**、非法库路径被跳过、文件名兜底、空目录得到空库；增量行为：**未变更文件复用上次的解析结果**（以对象身份断言）、内容或 mtime 变化则重新解析、被删除的文件从库中消失、后加入的文件被下次重扫收录；符号链接：目录链接、文件链接、库路径本身为目录链接均被收录，循环链接不中断整次扫描 |
 | `PlaybackServiceTest` | 选播/点歌不误清队列、幽灵项跳过（next/previous 只查一次曲库）、progress 不含位置/时钟字段（负向守护） |
-| `SessionManagementTest` | 连接/心跳/主动关闭会话、数字 ID 递增与最小空闲复用、心跳超时 stale 后删除、起始会话 `0` 永不参与治理 |
+| `SessionManagementTest` | 连接/心跳/主动关闭会话、令牌唯一且不复用、无效令牌被拒绝、令牌会话互不串台、心跳超时 stale 后删除、默认会话 `0` 永不参与治理、兼容模式返回 `0` 并路由到默认会话 |
+| `HttpGatewayTest` | HTTP 是 Unix Socket 控制面的「外壳」：请求真正穿过 Unix Socket 链路转发透传、错误 `status` 映射为 HTTP 状态码、注入观测到的对端地址 `@remoteAddr`、控制面不可达返回 502、非法 JSON / 非 POST / 超长请求体（413）被拒、多段 Range 只返回第一段（RFC 7233 降级）、`controlToken` 鉴权（无/错令牌 401、对令牌放行、未配置时向后兼容） |
+| `UnixSocketServerTest` | socket 文件生命周期：`stop()` 同步删除 socket 文件（防删除竞争）、停止后干净地重新 bind 同一路径、超长请求行（>64KB）被断开 |
 
 ---
 
