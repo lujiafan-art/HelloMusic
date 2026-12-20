@@ -106,9 +106,12 @@ public final class HelloMusicApplication {
         // 因此必须先等 socket 完成 bind，否则 HTTP 启动后的首批请求会因控制面未就绪而 502。
         awaitSocketBound(socketServer, socketPath);
 
+        // 转码服务（软依赖 FFmpeg）：构造时检测 FFmpeg，可用才启用转码，不可用回退直通
+        TranscodeService transcodeService = new TranscodeService(configManager);
+
         HttpGateway httpGateway = new HttpGateway(portOf(configManager), scannerService,
                 preloadService, new UnixSocketClient(socketPath, mapper), mapper,
-                configManager.getControlToken());
+                configManager.getControlToken(), transcodeService);
         try {
             httpGateway.start();
         } catch (Exception e) {

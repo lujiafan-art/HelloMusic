@@ -62,6 +62,11 @@ class ConfigManagerTest {
         config.setLogPath("/var/log/hellomusic");
         config.setEnableHeartbeat(0);
         config.setUnixSocketPath("/run/hellomusic.sock");
+        // 转码（默认开启，软依赖 FFmpeg）
+        config.setTranscodeEnabled(1);
+        config.setTranscodeBitrate(128);
+        config.setTranscodeMaxConcurrent(2);
+        config.setTranscodeFfmpegPath("ffmpeg");
         return config;
     }
 
@@ -272,6 +277,39 @@ class ConfigManagerTest {
         patch.setUnixSocketPath("   ");
 
         assertTrue(violates(validate(patch), "unixSocketPath"));
+    }
+
+    @Test
+    void rejectsOutOfRangeTranscodeBitrate() {
+        ConfigManager.Config tooLow = emptyPatch();
+        tooLow.setTranscodeBitrate(31);
+        ConfigManager.Config tooHigh = emptyPatch();
+        tooHigh.setTranscodeBitrate(321);
+
+        assertTrue(violates(validate(tooLow), "transcodeBitrate"), "码率下限为 32 kbps");
+        assertTrue(violates(validate(tooHigh), "transcodeBitrate"), "码率上限为 320 kbps");
+    }
+
+    @Test
+    void rejectsOutOfRangeTranscodeConcurrency() {
+        ConfigManager.Config tooLow = emptyPatch();
+        tooLow.setTranscodeMaxConcurrent(0);
+        ConfigManager.Config tooHigh = emptyPatch();
+        tooHigh.setTranscodeMaxConcurrent(17);
+
+        assertTrue(violates(validate(tooLow), "transcodeMaxConcurrent"), "并发上限至少为 1");
+        assertTrue(violates(validate(tooHigh), "transcodeMaxConcurrent"), "并发上限最多为 16");
+    }
+
+    @Test
+    void rejectsNonBinaryTranscodeSwitchAndBlankFfmpegPath() {
+        ConfigManager.Config badSwitch = emptyPatch();
+        badSwitch.setTranscodeEnabled(7);
+        ConfigManager.Config blankPath = emptyPatch();
+        blankPath.setTranscodeFfmpegPath("   ");
+
+        assertTrue(violates(validate(badSwitch), "transcodeEnabled"));
+        assertTrue(violates(validate(blankPath), "transcodeFfmpegPath"), "FFmpeg 路径不能是纯空白");
     }
 
     @Test

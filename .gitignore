@@ -3,6 +3,7 @@
 
 ### 构建产物 ###
 target/
+dependency-reduced-pom.xml
 
 ### 运行时用户数据 ###
 hellomusic-config.json

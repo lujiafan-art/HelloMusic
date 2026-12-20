@@ -70,6 +70,12 @@ public class ConfigManager {
     public static final String DEFAULT_UNIX_SOCKET_PATH = "~/.local/share/HelloMusic/hellomusic.sock";
     /** 曲库自动重扫的默认间隔（毫秒）：5 分钟。 */
     public static final int DEFAULT_RESCAN_INTERVAL = 300_000;
+    /** 转码输出的默认 AAC 码率（kbps）。 */
+    public static final int DEFAULT_TRANSCODE_BITRATE = 128;
+    /** 并发转码上限的默认值。 */
+    public static final int DEFAULT_TRANSCODE_MAX_CONCURRENT = 2;
+    /** FFmpeg 可执行文件的默认路径（命令名，依赖 PATH）。 */
+    public static final String DEFAULT_FFMPEG_PATH = "ffmpeg";
 
     /**
      * 当前生效的配置。每次更新都整体替换引用，用 volatile 保证扫描线程、广播线程与
@@ -224,6 +230,10 @@ public class ConfigManager {
             case "logPath" -> config.logPath = null;
             case "enableHeartbeat" -> config.enableHeartbeat = null;
             case "unixSocketPath" -> config.unixSocketPath = null;
+            case "transcodeEnabled" -> config.transcodeEnabled = null;
+            case "transcodeBitrate" -> config.transcodeBitrate = null;
+            case "transcodeMaxConcurrent" -> config.transcodeMaxConcurrent = null;
+            case "transcodeFfmpegPath" -> config.transcodeFfmpegPath = null;
             default -> { /* 未映射的字段：已告警，值保持原样 */ }
         }
     }
@@ -245,6 +255,11 @@ public class ConfigManager {
         defaultConfig.setLogPath(DEFAULT_LOG_PATH);
         defaultConfig.setEnableHeartbeat(1);
         defaultConfig.setUnixSocketPath(DEFAULT_UNIX_SOCKET_PATH);
+        // 转码（默认开启；软依赖 FFmpeg，不可用则回退直通）
+        defaultConfig.setTranscodeEnabled(1);
+        defaultConfig.setTranscodeBitrate(DEFAULT_TRANSCODE_BITRATE);
+        defaultConfig.setTranscodeMaxConcurrent(DEFAULT_TRANSCODE_MAX_CONCURRENT);
+        defaultConfig.setTranscodeFfmpegPath(DEFAULT_FFMPEG_PATH);
         return defaultConfig;
     }
 
@@ -301,6 +316,12 @@ public class ConfigManager {
         if (!Objects.equals(before.controlToken, after.controlToken)) {
             log.warn("controlToken 已变更，需重启服务后生效（HTTP 控制面鉴权已绑定启动时令牌）");
         }
+        if (!Objects.equals(before.transcodeMaxConcurrent, after.transcodeMaxConcurrent)) {
+            log.warn("transcodeMaxConcurrent 已变更，需重启服务后生效（并发上限已绑定启动时信号量）");
+        }
+        if (!Objects.equals(before.transcodeFfmpegPath, after.transcodeFfmpegPath)) {
+            log.warn("transcodeFfmpegPath 已变更，需重启服务后生效（FFmpeg 已在启动时检测）");
+        }
     }
 
     /**
@@ -338,6 +359,12 @@ public class ConfigManager {
         merged.enableHeartbeat = patch.enableHeartbeat != null ? patch.enableHeartbeat : base.enableHeartbeat;
         merged.unixSocketPath = patch.unixSocketPath != null ? patch.unixSocketPath : base.unixSocketPath;
         merged.controlToken = patch.controlToken != null ? patch.controlToken : base.controlToken;
+        merged.transcodeEnabled = patch.transcodeEnabled != null ? patch.transcodeEnabled : base.transcodeEnabled;
+        merged.transcodeBitrate = patch.transcodeBitrate != null ? patch.transcodeBitrate : base.transcodeBitrate;
+        merged.transcodeMaxConcurrent = patch.transcodeMaxConcurrent != null
+                ? patch.transcodeMaxConcurrent : base.transcodeMaxConcurrent;
+        merged.transcodeFfmpegPath = patch.transcodeFfmpegPath != null
+                ? patch.transcodeFfmpegPath : base.transcodeFfmpegPath;
         return merged;
     }
 
@@ -414,6 +441,31 @@ public class ConfigManager {
         }
         String trimmed = t.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    // ========== 转码访问器（软依赖 FFmpeg） ==========
+
+    /** 是否启用转码；未配置时回退默认开启（1）。 */
+    public boolean isTranscodeEnabled() {
+        return flag(config.getTranscodeEnabled(), true);
+    }
+
+    /** AAC 转码码率（kbps）；未配置时回退默认 {@link #DEFAULT_TRANSCODE_BITRATE}。 */
+    public int getTranscodeBitrate() {
+        Integer v = config.getTranscodeBitrate();
+        return v != null ? v : DEFAULT_TRANSCODE_BITRATE;
+    }
+
+    /** 并发转码上限；未配置时回退默认 {@link #DEFAULT_TRANSCODE_MAX_CONCURRENT}。 */
+    public int getTranscodeMaxConcurrent() {
+        Integer v = config.getTranscodeMaxConcurrent();
+        return v != null ? v : DEFAULT_TRANSCODE_MAX_CONCURRENT;
+    }
+
+    /** FFmpeg 可执行文件路径（命令名或绝对路径）；未配置时回退默认 {@link #DEFAULT_FFMPEG_PATH}。 */
+    public String getTranscodeFfmpegPath() {
+        String v = config.getTranscodeFfmpegPath();
+        return (v == null || v.isBlank()) ? DEFAULT_FFMPEG_PATH : v.trim();
     }
 
     /** 开关型取值 → boolean：1=开启，0=关闭，其它（含 null）回退 {@code fallback}。 */
@@ -543,6 +595,25 @@ public class ConfigManager {
          */
         private String controlToken;
 
+        /** 是否启用服务端转码。0=否，1=是（默认）。 */
+        @Min(value = 0, message = "是否启用转码只能为 0 或 1")
+        @Max(value = 1, message = "是否启用转码只能为 0 或 1")
+        private Integer transcodeEnabled;
+
+        /** 转码输出的 AAC 码率（kbps）。 */
+        @Min(value = 32, message = "转码码率取值范围为 32-320 kbps")
+        @Max(value = 320, message = "转码码率取值范围为 32-320 kbps")
+        private Integer transcodeBitrate;
+
+        /** 并发转码上限。 */
+        @Min(value = 1, message = "并发转码上限取值范围为 1-16")
+        @Max(value = 16, message = "并发转码上限取值范围为 1-16")
+        private Integer transcodeMaxConcurrent;
+
+        /** FFmpeg 可执行文件路径（命令名或绝对路径）。 */
+        @Pattern(regexp = ".*\\S.*", message = "FFmpeg 路径不能是空字符串或纯空白")
+        private String transcodeFfmpegPath;
+
         public Integer getServerPort() { return serverPort; }
         public void setServerPort(Integer serverPort) { this.serverPort = serverPort; }
         public Integer getBroadcastPort() { return broadcastPort; }
@@ -577,5 +648,17 @@ public class ConfigManager {
         public void setUnixSocketPath(String unixSocketPath) { this.unixSocketPath = unixSocketPath; }
         public String getControlToken() { return controlToken; }
         public void setControlToken(String controlToken) { this.controlToken = controlToken; }
+        public Integer getTranscodeEnabled() { return transcodeEnabled; }
+        public void setTranscodeEnabled(Integer transcodeEnabled) { this.transcodeEnabled = transcodeEnabled; }
+        public Integer getTranscodeBitrate() { return transcodeBitrate; }
+        public void setTranscodeBitrate(Integer transcodeBitrate) { this.transcodeBitrate = transcodeBitrate; }
+        public Integer getTranscodeMaxConcurrent() { return transcodeMaxConcurrent; }
+        public void setTranscodeMaxConcurrent(Integer transcodeMaxConcurrent) {
+            this.transcodeMaxConcurrent = transcodeMaxConcurrent;
+        }
+        public String getTranscodeFfmpegPath() { return transcodeFfmpegPath; }
+        public void setTranscodeFfmpegPath(String transcodeFfmpegPath) {
+            this.transcodeFfmpegPath = transcodeFfmpegPath;
+        }
     }
 }

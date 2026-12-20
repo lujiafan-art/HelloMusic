@@ -74,6 +74,8 @@ public class HttpGateway {
     private HttpServer server;
     /** 控制面 HTTP 访问令牌；为 {@code null} 时不启用鉴权（向后兼容）。 */
     private final String controlToken;
+    /** 服务端转码服务；为 {@code null}（测试/未装配）时转码不可用，回退直通。 */
+    private final TranscodeService transcodeService;
     /** 处理 HTTP 交换的有界线程池；与网关同生命周期，{@link #stop()} 时关闭（线程均为守护线程）。 */
     private final ExecutorService executor =
             ThreadPools.bounded("hellomusic-http", 16, 200,
@@ -85,12 +87,23 @@ public class HttpGateway {
                        UnixSocketClient controlClient,
                        ObjectMapper objectMapper,
                        String controlToken) {
+        this(port, scannerService, preloadService, controlClient, objectMapper, controlToken, null);
+    }
+
+    public HttpGateway(int port,
+                       MusicScannerService scannerService,
+                       PreloadService preloadService,
+                       UnixSocketClient controlClient,
+                       ObjectMapper objectMapper,
+                       String controlToken,
+                       TranscodeService transcodeService) {
         this.port = port;
         this.scannerService = scannerService;
         this.preloadService = preloadService;
         this.controlClient = controlClient;
         this.objectMapper = objectMapper;
         this.controlToken = controlToken;
+        this.transcodeService = transcodeService;
     }
 
     /** 启动 HTTP 网关（控制面 + 数据面）。调用方应放在独立线程，或做好阻塞准备。 */
@@ -224,6 +237,23 @@ public class HttpGateway {
             return;
         }
 
+        // 默认转码成 ADTS AAC；FFmpeg 不可用（软依赖缺失）则回退下方直通逻辑
+        if (transcodeService != null) {
+            TranscodeService.Lease lease;
+            try {
+                lease = transcodeService.acquire();
+            } catch (TranscodeService.UnavailableException e) {
+                lease = null;  // 回退直通
+            } catch (TranscodeService.BusyException e) {
+                sendJson(exchange, 503, Map.of("ok", false, "error", "transcode_busy", "status", 503));
+                return;
+            }
+            if (lease != null) {
+                handleTranscoded(exchange, musicFile, file, lease);
+                return;
+            }
+        }
+
         long fileLength = file.length();
         String contentType = getContentType(musicFile.getExtension());
         String rangeHeader = exchange.getRequestHeaders().getFirst("Range");
@@ -299,6 +329,29 @@ public class HttpGateway {
                 out.write(buffer, 0, read);
                 remaining -= read;
             }
+        }
+    }
+
+    /**
+     * 转码流响应：发送 ADTS AAC 流（chunked）。ADTS 是 VBR 裸流，字节偏移≠时间偏移，
+     * 不支持 HTTP 字节 Range，因此忽略 Range 头、恒返回 200；seek 用 {@code ?start=<秒>}
+     * 时间参数表达。
+     */
+    private void handleTranscoded(HttpExchange exchange, MusicFile musicFile, File file,
+                                  TranscodeService.Lease lease) throws IOException {
+        int startSeconds = TranscodeService.parseStartSeconds(exchange.getRequestURI().getRawQuery());
+        exchange.getResponseHeaders().set("Content-Type", "audio/aac");
+        exchange.getResponseHeaders().set("Accept-Ranges", "none");
+        if (startSeconds > 0) {
+            exchange.getResponseHeaders().set("X-Start-Offset", String.valueOf(startSeconds));
+        }
+        if (musicFile.getMetadata() != null && musicFile.getMetadata().getDuration() > 0) {
+            exchange.getResponseHeaders().set("X-Duration",
+                    String.valueOf(musicFile.getMetadata().getDuration()));
+        }
+        exchange.sendResponseHeaders(200, 0);  // length=0 → chunked 流式
+        try (OutputStream out = exchange.getResponseBody(); lease) {
+            transcodeService.stream(file, startSeconds, out);
         }
     }
 

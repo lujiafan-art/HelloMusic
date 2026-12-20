@@ -33,6 +33,7 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Semaphore;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -220,6 +221,70 @@ class HttpGatewayTest {
         }
     }
 
+    // ========== 数据面（转码） ==========
+
+    @Test
+    void streamTranscodesWhenServiceAvailable() throws Exception {
+        Path tmp = Files.createTempFile("hellomusic-transcode", ".mp3");
+        Files.write(tmp, new byte[1000]);
+        tmp.toFile().deleteOnExit();
+
+        TranscodeService transcode = mock(TranscodeService.class);
+        when(transcode.acquire()).thenReturn(new TranscodeService.Lease(mock(Semaphore.class)));
+
+        gateway = gatewayWithTranscode(transcode, tmp, "mp3");
+        gateway.start();
+
+        HttpResponse<byte[]> resp = get(gateway, "/stream/A");
+
+        assertEquals(200, resp.statusCode());
+        assertEquals("audio/aac", resp.headers().firstValue("Content-Type").orElse(null),
+                "默认转码应返回 ADTS AAC 的 MIME");
+        assertEquals("none", resp.headers().firstValue("Accept-Ranges").orElse(null),
+                "ADTS 裸流不支持字节 Range");
+    }
+
+    @Test
+    void streamReturns503WhenTranscodeBusy() throws Exception {
+        Path tmp = Files.createTempFile("hellomusic-transcode", ".mp3");
+        Files.write(tmp, new byte[1000]);
+        tmp.toFile().deleteOnExit();
+
+        TranscodeService transcode = mock(TranscodeService.class);
+        when(transcode.acquire()).thenThrow(new TranscodeService.BusyException());
+
+        gateway = gatewayWithTranscode(transcode, tmp, "mp3");
+        gateway.start();
+
+        HttpResponse<byte[]> resp = get(gateway, "/stream/A");
+
+        assertEquals(503, resp.statusCode(), "并发已满应返回 503");
+    }
+
+    @Test
+    void streamFallsBackToPassthroughWhenTranscodeUnavailable() throws Exception {
+        byte[] content = new byte[5000];
+        for (int i = 0; i < content.length; i++) {
+            content[i] = (byte) i;
+        }
+        Path tmp = Files.createTempFile("hellomusic-transcode", ".mp3");
+        Files.write(tmp, content);
+        tmp.toFile().deleteOnExit();
+
+        TranscodeService transcode = mock(TranscodeService.class);
+        when(transcode.acquire()).thenThrow(new TranscodeService.UnavailableException());
+
+        gateway = gatewayWithTranscode(transcode, tmp, "mp3");
+        gateway.start();
+
+        HttpResponse<byte[]> resp = get(gateway, "/stream/A");
+
+        assertEquals(200, resp.statusCode(), "FFmpeg 不可用应回退直通原文件");
+        assertEquals("audio/mpeg", resp.headers().firstValue("Content-Type").orElse(null),
+                "回退直通应返回原格式 MIME");
+        assertEquals(content.length, resp.body().length, "回退直通应返回完整原文件");
+    }
+
     // ========== 控制面鉴权 ==========
 
     @Test
@@ -309,5 +374,25 @@ class HttpGatewayTest {
         }
         HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofString(body)).build();
         return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** GET 请求，返回字节响应（数据面媒体端点用）。 */
+    private static HttpResponse<byte[]> get(HttpGateway g, String path) throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + g.getPort() + path))
+                .GET()
+                .build();
+        return client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    /** 构造一个指向临时文件、注入指定转码服务的网关（scanner mock 返回该文件）。 */
+    private HttpGateway gatewayWithTranscode(TranscodeService transcode, Path file, String ext)
+            throws Exception {
+        MusicFile musicFile = new MusicFile("A", "test." + ext, file.toString(),
+                Files.size(file), ext, LocalDateTime.now());
+        MusicScannerService scanner = mock(MusicScannerService.class);
+        when(scanner.getMusicById("A")).thenReturn(Optional.of(musicFile));
+        return new HttpGateway(0, scanner, null, null, mapper, null, transcode);
     }
 }
