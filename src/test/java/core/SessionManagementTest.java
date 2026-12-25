@@ -135,7 +135,6 @@ class SessionManagementTest {
         newService();
         // 默认会话（"0"）不可被断开：它仅供未带令牌的请求共用
         assertFalse(svc.disconnect("0"));
-        assertFalse(svc.disconnect("default"), "兼容别名同样不可断开");
     }
 
     @Test

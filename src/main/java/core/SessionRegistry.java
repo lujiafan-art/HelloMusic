@@ -42,7 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * （128-bit，32 位十六进制），令牌即会话的唯一凭证——持有令牌才能操作对应会话，客户端之间
  * 因令牌不可预测而彼此隔离。此外，服务端在启动时<strong>内部自建一个「内置客户端」会话</strong>
  * （走与真实前端相同的令牌创建路径，仅多一个 {@link ClientSession#isBuiltin()} 标记），对外暴露
- * 固定代号 {@code "0"}：未携带 {@code sessionId} 的请求、历史别名 {@code "default"}，以及
+ * 固定代号 {@code "0"}：未携带 {@code sessionId} 的请求，以及
  * 「兼容模式」（{@code enableHeartbeat=0}）的所有前端，都经 {@link #resolveToken(String)}
  * <strong>单一归一化入口</strong>映射到它。内置客户端即「一个带 builtin 标记的普通客户端」，
  * 不参与治理 / 不可断开，与其他前端令牌会话同构且不串台。</p>
@@ -51,15 +51,8 @@ public class SessionRegistry {
 
     private static final Logger log = LoggerFactory.getLogger(SessionRegistry.class);
 
-    /** 默认会话对外暴露的固定代号 "0"。未带 sessionId 的请求、兼容别名 "default"、兼容模式（enableHeartbeat=0）都路由到它。 */
+    /** 默认会话对外暴露的固定代号 "0"。未带 sessionId 的请求、兼容模式（enableHeartbeat=0）都路由到它。 */
     public static final String START_SESSION_ID = "0";
-    /**
-     * 兼容模式下历史遗留的对外别名，输入时归一化到 {@link #START_SESSION_ID}（输出恒为 "0"）。
-     *
-     * @deprecated 纯历史包袱，仅作向后兼容保留；新客户端请用 {@code "0"} 或走 {@code connect} 令牌流程。
-     */
-    @Deprecated
-    public static final String COMPAT_SESSION_ALIAS = "default";
 
     /** 心跳期望间隔：客户端应每这么久上报一次心跳（毫秒）。 */
     private static final long HEARTBEAT_EXPECTED_MS = 60 * 1000;
@@ -185,7 +178,7 @@ public class SessionRegistry {
         if (cs == null) {
             return false;
         }
-        // 内置客户端（"0" / "default" / 未带）：不保活，但视为成功、也不误报（避免触发客户端误重连）
+        // 内置客户端（"0" / 未带）：不保活，但视为成功、也不误报（避免触发客户端误重连）
         if (cs.isBuiltin()) {
             return true;
         }
@@ -196,7 +189,7 @@ public class SessionRegistry {
     /**
      * 客户端主动断开：结束并移除会话（内置客户端不参与）。
      *
-     * @param sessionId 会话 ID；内置客户端（"0" / "default" / 未带）不可断开
+     * @param sessionId 会话 ID；内置客户端（"0" / 未带）不可断开
      * @return 普通令牌断开成功返回 {@code true}；内置客户端不可断开返回 {@code false}
      * @throws UnknownSessionException 携带无效令牌（查不到对应会话）时抛出，由命令层映射为 404，
      *         与 {@code heartbeat} / {@code session.status} 的「无效会话 → 404」语义一致
@@ -204,7 +197,7 @@ public class SessionRegistry {
     public boolean disconnect(String sessionId) {
         String token = resolveToken(sessionId);
         if (defaultSessionToken.equals(token)) {
-            return false; // 内置客户端（"0" / "default" / 未带）不可断开
+            return false; // 内置客户端（"0" / 未带）不可断开
         }
         ClientSession removed = removeSession(token);
         if (removed != null) {
@@ -306,7 +299,7 @@ public class SessionRegistry {
      * 外部 sessionId → 内部令牌的<strong>唯一归一化入口</strong>。
      *
      * <p>兼容模式（{@code enableHeartbeat=0}）：单会话，一律返回内置客户端令牌；心跳开启时：
-     * 空 / 空白 / {@code "0"} / 历史别名 {@code "default"} → 内置客户端令牌（兼容裸调用），
+     * 空 / 空白 / {@code "0"} → 内置客户端令牌（兼容裸调用），
      * 其余原样返回（普通令牌）。所有会话查找都经此收敛，全流程只认令牌。</p>
      */
     private String resolveToken(String sessionId) {
@@ -314,8 +307,7 @@ public class SessionRegistry {
             return defaultSessionToken;
         }
         if (sessionId == null || sessionId.isBlank()
-                || START_SESSION_ID.equals(sessionId)
-                || COMPAT_SESSION_ALIAS.equals(sessionId)) {
+                || START_SESSION_ID.equals(sessionId)) {
             return defaultSessionToken;
         }
         return sessionId;
