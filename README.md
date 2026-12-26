@@ -194,7 +194,11 @@ print(s.recv(4096).decode())
   "enableHeartbeat" : 1,
   "unixSocketPath" : "~/.local/share/HelloMusic/hellomusic.sock",
   "controlToken" : null,
-  "lastPlayMode" : "FORWARD"
+  "lastPlayMode" : "FORWARD",
+  "transcodeEnabled" : 1,
+  "transcodeBitrate" : 128,
+  "transcodeMaxConcurrent" : 2,
+  "transcodeFfmpegPath" : "ffmpeg"
 }
 ```
 
@@ -217,6 +221,10 @@ print(s.recv(4096).decode())
 | `unixSocketPath` | String | `~/.local/share/HelloMusic/hellomusic.sock` | **需重启** | Unix Socket 文件路径，本机客户端通过它连接控制面 |
 | `controlToken` | String | 空（不启用） | **需重启** | HTTP 控制面访问令牌（共享密钥）；为空则**不启用鉴权**（向后兼容），配置后客户端须带 `Authorization: Bearer <token>`，否则返回 `401` |
 | `lastPlayMode` | String | `"FORWARD"` | — | 上次播放模式，**由程序自动写回**，不建议手改 |
+| `transcodeEnabled` | 0/1 | `1` | 立即 | 是否启用服务端转码（FFmpeg 软依赖，见[音频转码](#音频转码)） |
+| `transcodeBitrate` | int | `128` | 立即 | 转码输出的 AAC 码率（kbps），取值 32-320 |
+| `transcodeMaxConcurrent` | int | `2` | **需重启** | 并发转码上限，取值 1-16 |
+| `transcodeFfmpegPath` | String | `"ffmpeg"` | **需重启** | FFmpeg 可执行文件路径（命令名或绝对路径） |
 
 ### 配置项取值范围
 
@@ -235,6 +243,10 @@ print(s.recv(4096).decode())
 | `enableFileLog` / `enableHeartbeat` | 0 或 1 |
 | `musicPaths` | 至少一个，元素不能是空字符串 |
 | `logPath` / `unixSocketPath` | 不能为空或纯空白 |
+| `transcodeEnabled` | 0 或 1 |
+| `transcodeBitrate` | 32 - 320（kbps） |
+| `transcodeMaxConcurrent` | 1 - 16 |
+| `transcodeFfmpegPath` | 不能为空或纯空白 |
 
 读取配置文件时同样做一次体检：非法项**回退为默认值**并在启动日志里告警，不会让服务带着坏配置启动。
 
@@ -454,11 +466,20 @@ $BASE --data '{"cmd":"next"}'
 | 端点 | 方法 | 说明 |
 | --- | --- | --- |
 | `/control` | `POST` | 控制面 HTTP 入口（**默认无鉴权**，可配置 `controlToken` 启用令牌鉴权）：请求体为命令 JSON（见[控制面命令](#控制面命令)），响应体同命令协议，HTTP 状态码镜像 `status` 字段；鉴权失败 → 401 |
-| `/stream/{id}` | `GET` | 流式播放，支持单段 `Range`（`206 Partial Content`）；多段 Range 按 RFC 7233 降级为只返回第一段（不实现 `multipart/byteranges`）；不支持的范围 → 416；歌曲或文件不存在 → 404 |
+| `/stream/{id}` | `GET` | 流式播放。**默认转码成 ADTS AAC**（见[音频转码](#音频转码)）；FFmpeg 不可用时回退直通原文件（单段 `Range` `206`，多段按 RFC 7233 降级为第一段，不支持的范围 → 416）；歌曲或文件不存在 → 404 |
 | `/cover/{id}` | `GET` | 歌曲封面图（内嵌封面优先，回退同目录同名 `jpg/jpeg/png`）；无封面 → 404 |
 | `/lyrics/{id}` | `GET` | 歌曲歌词纯文本（内嵌 USLT 优先，回退同目录同名 `.lrc`）；无歌词 → 404 |
 
 数据面三个媒体端点均不支持鉴权，也不参与任何业务状态。音频流在「预载命中」时会带 `X-Preloaded: 1` 响应头直接从内存返回首段，其余部分走文件流式读取。
+
+### 音频转码
+
+`/stream/{id}` 默认把任意受支持的格式（mp3/flac/wav/m4a/ogg/mkv）实时转码成 **ADTS 裸 AAC** 流，客户端无需关心源格式。FFmpeg 是**软依赖**：检测到才转码，未安装则回退直通原文件。
+
+- **触发**：默认转码，无需参数；seek 用时间参数 `?start=<秒>`（ADTS 是 VBR 裸流，字节偏移≠时间偏移，不支持 HTTP 字节 `Range`）。
+- **响应**：`200` + chunked，`Content-Type: audio/aac`、`Accept-Ranges: none`，并带 `X-Duration`（总时长秒）、`X-Start-Offset`（`start>0` 时）。
+- **码率 / 并发**：`transcodeBitrate`（默认 128 kbps）；并发上限 `transcodeMaxConcurrent`（默认 2，超限返回 `503`）。
+- **回退**：FFmpeg 不可用或 `transcodeEnabled=0` 时，回退原文件直通（此时才支持 HTTP `Range` 与 `X-Preloaded` 预载命中）。
 
 ---
 
@@ -552,47 +573,50 @@ while True:
 
 ```
 HelloMusic/
-├── src/main/java/core/
+├── src/main/java/com/hellomusic/
 │   ├── HelloMusicApplication.java   # 纯 JDK 启动入口：装配对象图、挂调度器、起控制面 + 数据面
-│   ├── ConfigManager.java           # 唯一配置读写（hellomusic-config.json，含服务器字段与用户选项）
-│   ├── Json.java                    # 统一 ObjectMapper 工厂（注册 JavaTimeModule）
-│   ├── JsonFiles.java               # JSON 原子落盘（临时文件 + 原子替换）
-│   ├── MusicScannerService.java     # 库扫描：串行遍历 + 指纹比对（增量），并行解析元数据
-│   ├── MetadataExtractor.java       # 元数据提取（jaudiotagger + 文件名兜底），封面/歌词按需提取
-│   ├── Mp3DurationParser.java       # MP3 时长兜底解析（CBR 估算 + Xing/VBRI 头部），包级可见
-│   ├── MusicFile.java               # 曲目模型；displayTitle()/titleArtist() 是显示名的唯一实现
-│   ├── MusicMetadata.java           # 标签模型
-│   ├── BroadcastService.java        # UDP 广播
-│   ├── LoggingInstaller.java        # 按配置为 logback 挂载文件 appender（启动前安装）
-│   ├── CommandDispatcher.java       # 控制面命令路由：唯一入口，仅被 UnixSocketServer 调用
-│   ├── UnixSocketServer.java        # 控制面唯一实现：Unix Socket + JSON 行协议
-│   ├── UnixSocketClient.java        # 控制面客户端：HTTP 外壳用它把命令转发给本机 Unix Socket
-│   ├── HttpGateway.java             # 统一 HTTP 门：控制面 POST /control（外壳，转发给 Unix Socket）+ 数据面 /stream /cover /lyrics（支持 Range）
-│   ├── PreloadService.java          # 歌曲首段预缓冲（流缓存）：prepare 预载、stream 命中共享 LRU
-│   ├── Playlist.java                # 歌单模型
-│   ├── PlaylistService.java         # 歌单服务（含 JSON 持久化）
-│   ├── PlayMode.java                # 播放模式枚举
-│   ├── PlaybackSession.java         # 单会话队列与游标（线程安全）
-│   ├── ClientSession.java           # 前端会话模型（持有 PlaybackSession + 心跳时间戳 + 客户端 IP）
-│   ├── SessionRegistry.java         # 会话注册表：连接/心跳/断开/巡检
-│   ├── QueueManager.java            # 队列管理：加载/追加/清空
-│   ├── ProgressMapper.java          # 进度快照组装
-│   ├── PlaybackEngine.java          # 播放引擎：play/pause/seek/next/previous（不持有时钟）
-│   └── PlaybackService.java         # 多会话管理、模式持久化、连接/心跳/超时治理（薄门面）
-├── src/test/java/core/
-│   ├── PlaybackSessionTest.java
-│   ├── PlaylistTest.java
-│   ├── PlaylistJsonTest.java
-│   ├── PlaylistServiceTest.java
-│   ├── JsonFilesTest.java
-│   ├── MetadataExtractorTest.java
-│   ├── Mp3DurationParserTest.java
-│   ├── ConfigManagerTest.java
-│   ├── MusicScannerServiceTest.java
-│   ├── PlaybackServiceTest.java
-│   ├── SessionManagementTest.java
-│   ├── HttpGatewayTest.java
-│   └── UnixSocketServerTest.java
+│   ├── control/
+│   │   └── CommandDispatcher.java   # 控制面命令路由：唯一入口，仅被 UnixSocketServer 调用
+│   ├── transport/
+│   │   ├── HttpGateway.java         # 统一 HTTP 门：控制面 POST /control（外壳，转发给 Unix Socket）+ 数据面 /stream /cover /lyrics
+│   │   ├── UnixSocketServer.java    # 控制面唯一实现：Unix Socket + JSON 行协议
+│   │   └── UnixSocketClient.java    # 控制面客户端：HTTP 外壳用它把命令转发给本机 Unix Socket
+│   ├── service/
+│   │   ├── PlaybackService.java     # 播放门面：会话 / 播放 / 队列的多会话管理
+│   │   ├── PlaybackEngine.java      # 播放引擎：play/pause/seek/next/previous（不持有时钟）
+│   │   ├── PlaybackSession.java     # 单会话队列与游标（线程安全）
+│   │   ├── SessionRegistry.java     # 会话注册表：连接/心跳/断开/巡检
+│   │   ├── ClientSession.java       # 前端会话模型（持有 PlaybackSession + 心跳时间戳 + 客户端 IP）
+│   │   ├── QueueManager.java        # 队列管理：加载/追加/清空
+│   │   ├── PlaylistService.java     # 歌单服务（含 JSON 持久化）
+│   │   ├── MusicScannerService.java # 库扫描：串行遍历 + 指纹比对（增量），并行解析元数据
+│   │   ├── PreloadService.java      # 歌曲首段预缓冲（流缓存）：prepare 预载、stream 命中共享 LRU
+│   │   ├── ProgressMapper.java      # 进度快照组装
+│   │   └── BroadcastService.java    # UDP 广播
+│   ├── model/
+│   │   ├── MusicFile.java           # 曲目模型；displayTitle()/titleArtist() 是显示名的唯一实现
+│   │   ├── MusicMetadata.java       # 标签模型
+│   │   ├── Playlist.java            # 歌单模型
+│   │   └── PlayMode.java            # 播放模式枚举
+│   ├── config/
+│   │   └── ConfigManager.java       # 唯一配置读写（hellomusic-config.json，含服务器字段与用户选项）
+│   ├── media/
+│   │   ├── MetadataExtractor.java   # 元数据提取（jaudiotagger + 文件名兜底），封面/歌词按需提取
+│   │   ├── Mp3DurationParser.java   # MP3 时长兜底解析（CBR 估算 + Xing/VBRI 头部）
+│   │   └── TranscodeService.java    # 服务端转码：FFmpeg 软依赖检测 + ADTS AAC 转码 + 并发限流
+│   └── util/
+│       ├── Json.java                # 统一 ObjectMapper 工厂（注册 JavaTimeModule）
+│       ├── JsonFiles.java           # JSON 原子落盘（临时文件 + 原子替换）
+│       ├── ThreadPools.java         # 有界线程池工厂（固定大小 + 有界队列 + 拒绝策略）
+│       └── LoggingInstaller.java    # 按配置为 logback 挂载文件 appender（启动前安装）
+├── src/test/java/com/hellomusic/
+│   ├── config/ConfigManagerTest.java
+│   ├── transport/HttpGatewayTest.java、UnixSocketServerTest.java
+│   ├── service/MusicScannerServiceTest.java、PlaybackServiceTest.java、PlaybackSessionTest.java、
+│   │   PlaylistServiceTest.java、SessionManagementTest.java
+│   ├── model/PlaylistTest.java、PlaylistJsonTest.java
+│   ├── media/MetadataExtractorTest.java、Mp3DurationParserTest.java、TranscodeServiceTest.java
+│   └── util/JsonFilesTest.java
 ├── pom.xml
 ├── .gitignore                       # 忽略构建产物与运行时数据（hellomusic-config.json、playlists.json）
 ├── LICENSE                          # GPL-3.0 官方全文
@@ -649,7 +673,7 @@ java -jar target/HelloMusic.jar         # 运行打包产物
 
 单测不依赖任何外部资源：不联网、不读宿主机音乐目录、不往项目目录写文件（需要文件系统的用例一律用 JUnit 的 `@TempDir`），因此在干净的机器上可直接复现。
 
-测试位于 `src/test/java/core/`，共 13 个测试类：
+测试位于 `src/test/java/com/hellomusic/`，共 13 个测试类：
 
 | 测试类 | 覆盖点 |
 | --- | --- |
