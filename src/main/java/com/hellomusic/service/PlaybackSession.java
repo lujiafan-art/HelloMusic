@@ -101,19 +101,25 @@ public class PlaybackSession {
     /**
      * 原子地「确保歌曲在队列中，并返回其下标」。
      *
-     * <p>把「检查是否已在 → 不在则追加 → 定位下标」三步合成一次同步操作，供
+     * <p>把「检查是否已在 → 未达上限则追加 → 定位下标」合成一次同步操作，供
      * {@code prepare} 在并发下安全调用，避免「contains 与 indexOf 针对不同快照」造成的
-     * 重复追加或 {@code indexOf == -1} 兜底重复。</p>
+     * 重复追加或 {@code indexOf == -1} 兜底重复。与 {@link #addIfAbsent} 一样遵守队列上限，
+     * 防止反复点选不同歌曲绕过 {@code maxQueueSize} 让队列无限增长。</p>
      *
-     * @return 歌曲在队列中的下标（含本次追加）
+     * @param musicId 歌曲 ID
+     * @param maxSize 队列上限
+     * @return 歌曲在队列中的下标（含本次追加）；歌曲不在队列且队列已满时返回 -1
      */
-    public synchronized int ensureSongPresent(String musicId) {
+    public synchronized int ensureSongPresent(String musicId, int maxSize) {
         int idx = playlist.indexOf(musicId);
-        if (idx < 0) {
-            playlist.add(musicId);
-            idx = playlist.size() - 1;
+        if (idx >= 0) {
+            return idx;
         }
-        return idx;
+        if (playlist.size() >= maxSize) {
+            return -1;
+        }
+        playlist.add(musicId);
+        return playlist.size() - 1;
     }
 
     public synchronized void clear() {

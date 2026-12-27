@@ -38,6 +38,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
@@ -272,7 +273,7 @@ public class HttpGateway {
             // 文件被替换导致声明长度与实际字节数不一致。
             exchange.getResponseHeaders().set("Content-Type", contentType);
             exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
-            exchange.getResponseHeaders().set("X-File-Name", musicFile.getFileName());
+            exchange.getResponseHeaders().set("X-File-Name", encodeFileName(musicFile.getFileName()));
             try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
                 long size = in.getChannel().size();
                 exchange.sendResponseHeaders(200, size);
@@ -308,7 +309,7 @@ public class HttpGateway {
             exchange.getResponseHeaders().set("Content-Type", contentType);
             exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
             exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + fileLength);
-            exchange.getResponseHeaders().set("X-File-Name", musicFile.getFileName());
+            exchange.getResponseHeaders().set("X-File-Name", encodeFileName(musicFile.getFileName()));
             exchange.getResponseHeaders().set("X-Preloaded", "1");
             exchange.sendResponseHeaders(206, chunk.length);
             try (OutputStream out = exchange.getResponseBody()) {
@@ -502,6 +503,11 @@ public class HttpGateway {
             result.add(new long[]{start, end});
         }
         return result;
+    }
+
+    /** 文件名放入自定义头前做 URL 编码：JDK HttpServer 按 ISO-8859-1 写头，中文会乱码。 */
+    private static String encodeFileName(String name) {
+        return URLEncoder.encode(name, StandardCharsets.UTF_8);
     }
 
     private static String getContentType(String extension) {

@@ -172,8 +172,11 @@ public class PlaybackEngine {
         PlaybackSession session = sessions.playbackSession(sessionId);
         // 在现有队列中定位到该曲；不在队列里则追加到队尾（修复「点曲库歌曲会清空整个队列」）。
         // 用 ensureSongPresent 把「检查 + 追加 + 定位」合成一次原子操作，避免并发下重复追加
-        // 或 indexOf 定位错乱。
-        int idx = session.ensureSongPresent(musicId);
+        // 或 indexOf 定位错乱；同时遵守队列上限，防止点选新歌绕过 maxQueueSize 无限增长。
+        int idx = session.ensureSongPresent(musicId, configManager.getMaxQueueSize());
+        if (idx < 0) {
+            return null; // 队列已满且歌曲不在队列，无法定位播放
+        }
         session.setCurrentIndex(idx);
         MusicFile song = getCurrentSong(sessionId);
         long dur = (song != null && song.getMetadata() != null) ? song.getMetadata().getDuration() : 0;
@@ -218,8 +221,12 @@ public class PlaybackEngine {
             return null;
         }
         PlaybackSession session = sessions.playbackSession(sessionId);
-        // 定位到该曲（在队列中则移到该下标，否则追加）——与 prepare 一致，绝不替换/清空队列
-        int idx = session.ensureSongPresent(id);
+        // 定位到该曲（在队列中则移到该下标，否则追加）——与 prepare 一致，绝不替换/清空队列；
+        // 同样遵守队列上限，防止点选新歌绕过 maxQueueSize。
+        int idx = session.ensureSongPresent(id, configManager.getMaxQueueSize());
+        if (idx < 0) {
+            return null; // 队列已满且歌曲不在队列，无法定位播放
+        }
         session.setCurrentIndex(idx);
         MusicFile song = resolveCurrent(session);
         syncDuration(session, song); // 仅记录元数据时长

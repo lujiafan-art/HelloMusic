@@ -341,9 +341,19 @@ class PlaybackSessionTest {
         PlaybackSession session = new PlaybackSession();
         session.setPlaylist(List.of("a", "b"));
 
-        assertEquals(1, session.ensureSongPresent("b"), "已存在应返回原下标，不重复追加");
+        assertEquals(1, session.ensureSongPresent("b", 100), "已存在应返回原下标，不重复追加");
         assertEquals(2, session.getSize(), "已存在的歌不应被重复追加");
-        assertEquals(2, session.ensureSongPresent("c"), "不存在应追加并返回新下标");
+        assertEquals(2, session.ensureSongPresent("c", 100), "不存在应追加并返回新下标");
         assertEquals(List.of("a", "b", "c"), session.getPlaylist());
+    }
+
+    @Test
+    void ensureSongPresentRespectsMaxSize() {
+        PlaybackSession session = new PlaybackSession();
+        session.setPlaylist(List.of("a", "b"));
+
+        assertEquals(-1, session.ensureSongPresent("c", 2), "队列已满且歌曲不在队列应返回 -1");
+        assertEquals(List.of("a", "b"), session.getPlaylist(), "不应突破队列上限");
+        assertEquals(1, session.ensureSongPresent("b", 2), "已在队列中的歌即使满也仍可定位");
     }
 }

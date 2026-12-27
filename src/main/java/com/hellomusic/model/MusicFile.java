@@ -18,6 +18,8 @@
 
 package com.hellomusic.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import java.time.LocalDateTime;
 
 public class MusicFile {
@@ -46,6 +48,8 @@ public class MusicFile {
     public void setId(String id) { this.id = id; }
     public String getFileName() { return fileName; }
     public void setFileName(String fileName) { this.fileName = fileName; }
+    /** 服务器本地绝对路径：仅供服务端读文件用，不随 JSON 序列化，避免向客户端泄漏磁盘目录结构。 */
+    @JsonIgnore
     public String getFilePath() { return filePath; }
     public void setFilePath(String filePath) { this.filePath = filePath; }
     public long getFileSize() { return fileSize; }

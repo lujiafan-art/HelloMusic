@@ -501,6 +501,11 @@ public class MusicScannerService {
     }
 
     public Optional<MusicFile> getMusicById(String id) {
+        // 入参为 null 时短路返回 empty：ConcurrentHashMap 不接受 null key，
+        // 直接 get(null) 会抛 NPE（被命令层兜成 500），这里把「缺参数」归一为「不存在」。
+        if (id == null) {
+            return Optional.empty();
+        }
         return Optional.ofNullable(musicLibrary.get(id));
     }
 

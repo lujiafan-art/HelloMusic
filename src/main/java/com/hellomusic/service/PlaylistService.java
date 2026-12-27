@@ -94,12 +94,13 @@ public class PlaylistService {
 
     // 按 ID 获取播放列表原始对象（供加载到播放队列等内部逻辑使用）
     public Playlist getPlaylist(String id) {
-        return playlists.get(id);
+        // 入参为 null 时短路返回 null：ConcurrentHashMap 不接受 null key，直接 get(null) 会抛 NPE。
+        return id != null ? playlists.get(id) : null;
     }
 
     // 获取播放列表（含歌曲详情）
     public Map<String, Object> getPlaylistWithDetails(String id) {
-        Playlist playlist = playlists.get(id);
+        Playlist playlist = getPlaylist(id);
         if (playlist == null) {
             return null;
         }
@@ -144,7 +145,7 @@ public class PlaylistService {
      * {@code null} 表示不更新、传空串表示清空描述（有意义的变更）。</p>
      */
     public synchronized Playlist updatePlaylist(String id, String name, String description) {
-        Playlist playlist = playlists.get(id);
+        Playlist playlist = getPlaylist(id);
         if (playlist == null) {
             return null;
         }
@@ -167,6 +168,10 @@ public class PlaylistService {
 
     // 删除播放列表
     public synchronized boolean deletePlaylist(String id) {
+        // ConcurrentHashMap 不接受 null key，remove(null) 会抛 NPE，缺 id 直接视为「不存在」。
+        if (id == null) {
+            return false;
+        }
         Playlist removed = playlists.remove(id);
         if (removed != null) {
             savePlaylists();
@@ -196,7 +201,7 @@ public class PlaylistService {
      * @return 区分「成功新增」与三种不同失败原因（见 {@link AddResult}）
      */
     public synchronized AddResult addSongToPlaylist(String playlistId, String musicId) {
-        Playlist playlist = playlists.get(playlistId);
+        Playlist playlist = getPlaylist(playlistId);
         if (playlist == null) {
             return AddResult.PLAYLIST_NOT_FOUND;
         }
@@ -218,7 +223,7 @@ public class PlaylistService {
      * @return 实际新增的歌曲数量（已存在或音乐库里没有的不会计入）
      */
     public synchronized int addSongsToPlaylist(String playlistId, List<String> musicIds) {
-        Playlist playlist = playlists.get(playlistId);
+        Playlist playlist = getPlaylist(playlistId);
         if (playlist == null) {
             return 0;
         }
@@ -240,7 +245,7 @@ public class PlaylistService {
      * @return 仅在歌曲原本存在于歌单中并成功移除时返回 {@code true}
      */
     public synchronized boolean removeSongFromPlaylist(String playlistId, String musicId) {
-        Playlist playlist = playlists.get(playlistId);
+        Playlist playlist = getPlaylist(playlistId);
         if (playlist == null) {
             return false;
         }
@@ -254,7 +259,7 @@ public class PlaylistService {
 
     // 清空播放列表
     public synchronized boolean clearPlaylist(String playlistId) {
-        Playlist playlist = playlists.get(playlistId);
+        Playlist playlist = getPlaylist(playlistId);
         if (playlist == null) {
             return false;
         }
@@ -272,7 +277,7 @@ public class PlaylistService {
      * 避免歌曲被静默丢弃或产生重复。</p>
      */
     public synchronized boolean reorderPlaylist(String playlistId, List<String> musicIds) {
-        Playlist playlist = playlists.get(playlistId);
+        Playlist playlist = getPlaylist(playlistId);
         if (playlist == null) {
             return false;
         }

@@ -32,6 +32,7 @@ import com.hellomusic.util.Json;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 import org.slf4j.Logger;
@@ -186,7 +187,7 @@ public class CommandDispatcher {
                 case "stats" -> stats();
                 case "scan" -> scan();
                 case "broadcast" -> broadcast();
-                case "config" -> ok(configManager.getConfig());
+                case "config" -> ok(redactedConfig());
                 case "config.set" -> setConfig(request);
                 case "info" -> info();
 
@@ -518,7 +519,11 @@ public class CommandDispatcher {
         if (musicIds == null || musicIds.isEmpty()) {
             return error(400, "musicIds 不能为空");
         }
-        int added = playlistService.addSongsToPlaylist(text(req, "id"), musicIds);
+        String id = text(req, "id");
+        if (playlistService.getPlaylist(id) == null) {
+            return error(404, "歌单不存在");
+        }
+        int added = playlistService.addSongsToPlaylist(id, musicIds);
         return ok(Map.of("added", added));
     }
 
@@ -554,7 +559,7 @@ public class CommandDispatcher {
         stats.put("totalFiles", scannerService.getLibrarySize());
         stats.put("scanning", scannerService.isScanning());
         stats.put("lastScan", scannerService.getLastScanTime());
-        stats.put("config", configManager.getConfig());
+        stats.put("config", redactedConfig());
         return ok(stats);
     }
 
@@ -609,6 +614,16 @@ public class CommandDispatcher {
         info.put("status", "running");
         info.put("librarySize", scannerService.getLibrarySize());
         return ok(info);
+    }
+
+    /**
+     * 返回脱敏后的配置（移除 {@code controlToken} 明文），供 {@code config} / {@code stats}
+     * 命令回显。直接返回 {@link ConfigManager#getConfig()} 会把共享密钥明文泄漏给能调用控制面的客户端。
+     */
+    private JsonNode redactedConfig() {
+        JsonNode node = objectMapper.valueToTree(configManager.getConfig());
+        ((ObjectNode) node).remove("controlToken");
+        return node;
     }
 
     // ===== 响应构建辅助 =====
