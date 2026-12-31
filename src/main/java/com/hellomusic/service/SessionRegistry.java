@@ -49,6 +49,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * 「兼容模式」（{@code enableHeartbeat=0}）的所有前端，都经 {@link #resolveToken(String)}
  * <strong>单一归一化入口</strong>映射到它。内置客户端即「一个带 builtin 标记的普通客户端」，
  * 不参与治理 / 不可断开，与其他前端令牌会话同构且不串台。</p>
+ *
+ * <p><b>内置客户端仅限本机访问：</b>{@code "0"} 是服务端内部自建的共享会话，只允许经本机
+ * Unix Socket 控制面调用；来自 HTTP 外壳（局域网 / 远程）的请求不得落到它——该守卫由
+ * {@code CommandDispatcher} 依据传输层观测到的 {@code remoteAddr} 执行（本机记 {@code "local"}），
+ * 远程客户端须先 {@code connect} 拿自有令牌。兼容模式（{@code enableHeartbeat=0}）单会话、
+ * 无令牌隔离，不受此限。</p>
  */
 public class SessionRegistry {
 

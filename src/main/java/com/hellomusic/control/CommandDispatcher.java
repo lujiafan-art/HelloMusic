@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 
 /**
@@ -88,6 +89,18 @@ public class CommandDispatcher {
     /** 异步任务（扫描 / 配置变更后的重扫）；为 {@code null}（测试）时退化为同步执行。 */
     private final ExecutorService executor;
 
+    /**
+     * 需要绑定会话的命令（其 {@code sessionId} 缺省时会回退到内置客户端 "0"）。
+     * 这些命令在非本机传输（HTTP 外壳）下受「默认会话仅限本机访问」守卫约束；
+     * {@code connect} 不在此列——它是远程客户端获取自有令牌的唯一途径。
+     */
+    private static final Set<String> SESSION_SCOPED_COMMANDS = Set.of(
+            "heartbeat", "disconnect", "session.status",
+            "mode", "mode.switch", "mode.set",
+            "current", "prepare", "play", "pause", "seek", "progress", "next", "previous",
+            "load.all", "select", "load", "load.playlist",
+            "queue", "queue.clear", "queue.add", "queue.add.batch");
+
     public CommandDispatcher(PlaybackService playbackService,
                              PlaylistService playlistService,
                              MusicScannerService scannerService,
@@ -129,6 +142,11 @@ public class CommandDispatcher {
         String cmd = text(request, "cmd");
         if (cmd == null) {
             return error(400, "缺少 cmd 字段");
+        }
+        // 传输层守卫：内置会话 "0" 仅限本机（Unix Socket）访问，不向外界（HTTP）暴露。
+        Map<String, Object> forbidden = guardStartSession(request, cmd, remoteAddr);
+        if (forbidden != null) {
+            return forbidden;
         }
         try {
             Map<String, Object> data = switch (cmd) {
@@ -204,6 +222,34 @@ public class CommandDispatcher {
             log.error("处理命令 " + cmd + " 时发生内部错误", e);
             return error(500, "服务端内部错误");
         }
+    }
+
+    /**
+     * 传输层守卫：内置客户端（对外代号 "0"）仅限本机访问，不向外界（HTTP）暴露。
+     *
+     * <p>请求对端地址由传输层观测后传入：本机 Unix Socket 记为 {@code "local"}，HTTP 外壳
+     * 记真实对端 IP。凡来自 HTTP（非 "local"）的请求，只要它是一条会话绑定命令、且其
+     * {@code sessionId}（缺省 / 空白 / 显式 "0"）会归一化到内置客户端，就返回 403，
+     * 迫使远程客户端先 {@code connect} 拿自有令牌——从而把「内置共享会话」隔离在本机控制面内。
+     * 未指定对端（{@code null}，如测试或本机兜底）按本机对待，不受限。</p>
+     *
+     * <p>兼容模式（{@code enableHeartbeat=0}）只有唯一会话、无令牌隔离可保护，因此本守卫
+     * 不启用，保持「所有前端共用 "0"」的历史行为不变。</p>
+     *
+     * @return 命中守卫时返回 403 响应；否则返回 {@code null}（放行）
+     */
+    private Map<String, Object> guardStartSession(JsonNode req, String cmd, String remoteAddr) {
+        if (remoteAddr == null || "local".equals(remoteAddr)) {
+            return null; // 本机控制面（Unix Socket / 测试）不受限
+        }
+        if (!configManager.isEnableHeartbeat()) {
+            return null; // 兼容模式单会话，无令牌隔离可保护，不限制
+        }
+        if (SESSION_SCOPED_COMMANDS.contains(cmd)
+                && playbackService.isStartSession(text(req, "sessionId"))) {
+            return error(403, "内置会话 \"0\" 仅限本机访问，请先 connect 获取会话令牌");
+        }
+        return null;
     }
 
     // ===== 会话 =====

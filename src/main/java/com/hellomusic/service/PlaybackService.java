@@ -71,6 +71,11 @@ public class PlaybackService {
         return sessionRegistry.sessionStatus(sessionId);
     }
 
+    /** 判断该会话标识是否指向内置客户端（对外 "0"），供控制面做「默认会话仅限本机访问」的传输层守卫。 */
+    public boolean isStartSession(String sessionId) {
+        return sessionRegistry.isStartSession(sessionId);
+    }
+
     /** 会话巡检（定时调度在 {@link SessionRegistry#inspectSessions()} 上，此处仅转发）。 */
     public void inspectSessions() {
         sessionRegistry.inspectSessions();

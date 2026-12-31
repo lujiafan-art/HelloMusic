@@ -8,9 +8,12 @@
 package com.hellomusic.service;
 
 import com.hellomusic.config.ConfigManager;
+import com.hellomusic.control.CommandDispatcher;
 import com.hellomusic.model.MusicFile;
 import com.hellomusic.model.MusicMetadata;
+import com.hellomusic.util.Json;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validation;
 import org.junit.jupiter.api.Test;
@@ -60,8 +63,11 @@ class SessionManagementTest {
         return f;
     }
 
+    private final ObjectMapper mapper = Json.newMapper();
     private SessionRegistry registry;
     private PlaybackService svc;
+    private FakeConfig config;
+    private CommandDispatcher dispatcher;
 
     private void newService() {
         newService(true);
@@ -72,10 +78,14 @@ class SessionManagementTest {
         s.add(song("A", 100));
         s.add(song("B", 100));
         FakeConfig cfg = new FakeConfig(heartbeat);
+        config = cfg;
         registry = new SessionRegistry(cfg);
         QueueManager qm = new QueueManager(registry, s, new PlaylistService(s, new ObjectMapper()), cfg);
         PlaybackEngine engine = new PlaybackEngine(registry, s, cfg, new ProgressMapper(), new PreloadService(s));
         svc = new PlaybackService(registry, engine, qm);
+        dispatcher = new CommandDispatcher(svc, new PlaylistService(s, new ObjectMapper()), s,
+                new BroadcastService(cfg, s, new ObjectMapper()), cfg, new ObjectMapper(),
+                Validation.buildDefaultValidatorFactory().getValidator(), null);
     }
 
     /** 读取内部自建默认会话的令牌（仅测试用于按令牌回拨心跳）。 */
@@ -218,6 +228,63 @@ class SessionManagementTest {
         svc.loadPlaylist(List.of("A"), "ignored-session-id");
         assertEquals(List.of("A"), svc.getQueue("0"), "兼容模式请求应落到默认会话");
         assertEquals("alive", svc.sessionStatus("0").get("status"));
+    }
+
+    // ===== 内置会话 "0" 仅限本机访问（CommandDispatcher 传输层守卫） =====
+
+    @Test
+    void startSessionRejectedOverRemoteTransport() throws Exception {
+        newService();
+        // 显式携带 sessionId="0"
+        Map<String, Object> r = dispatcher.dispatch(
+                mapper.readTree("{\"cmd\":\"play\",\"sessionId\":\"0\"}"), "192.168.1.5");
+        assertFalse((Boolean) r.get("ok"));
+        assertEquals(403, r.get("status"));
+
+        // 省略 sessionId（隐式回退到 "0"）同样拒绝
+        Map<String, Object> r2 = dispatcher.dispatch(
+                mapper.readTree("{\"cmd\":\"play\"}"), "192.168.1.5");
+        assertFalse((Boolean) r2.get("ok"));
+        assertEquals(403, r2.get("status"));
+    }
+
+    @Test
+    void startSessionAllowedOverLocalTransport() throws Exception {
+        newService();
+        // 本机 Unix Socket（remoteAddr="local"）仍可使用 "0"
+        Map<String, Object> r = dispatcher.dispatch(
+                mapper.readTree("{\"cmd\":\"mode\",\"sessionId\":\"0\"}"), "local");
+        assertTrue((Boolean) r.get("ok"));
+        // 未指定对端（本机/测试兜底）也可用
+        Map<String, Object> r2 = dispatcher.dispatch(
+                mapper.readTree("{\"cmd\":\"mode\",\"sessionId\":\"0\"}"));
+        assertTrue((Boolean) r2.get("ok"));
+    }
+
+    @Test
+    void remoteTransportRequiresTokenNotStartSession() throws Exception {
+        newService();
+        String token = (String) svc.connect("127.0.0.1", "192.168.1.5").get("sessionId");
+        Map<String, Object> r = dispatcher.dispatch(
+                mapper.readTree("{\"cmd\":\"mode\",\"sessionId\":\"" + token + "\"}"),
+                "192.168.1.5");
+        assertTrue((Boolean) r.get("ok"), "远程客户端用自有令牌应放行");
+    }
+
+    @Test
+    void nonSessionCommandsUnaffectedOverRemoteTransport() throws Exception {
+        newService();
+        Map<String, Object> r = dispatcher.dispatch(
+                mapper.readTree("{\"cmd\":\"info\"}"), "192.168.1.5");
+        assertTrue((Boolean) r.get("ok"), "非会话绑定命令不受守卫影响");
+    }
+
+    @Test
+    void compatModeStartSessionNotRestrictedOverRemoteTransport() throws Exception {
+        newService(false);
+        Map<String, Object> r = dispatcher.dispatch(
+                mapper.readTree("{\"cmd\":\"mode\",\"sessionId\":\"0\"}"), "192.168.1.5");
+        assertTrue((Boolean) r.get("ok"), "兼容模式单会话无隔离，不受守卫限制");
     }
 
     @Test
