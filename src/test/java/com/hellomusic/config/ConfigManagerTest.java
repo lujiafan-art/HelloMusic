@@ -65,7 +65,7 @@ class ConfigManagerTest {
         // 转码（默认开启，软依赖 FFmpeg）
         config.setTranscodeEnabled(1);
         config.setTranscodeBitrate(128);
-        config.setTranscodeMaxConcurrent(2);
+        config.setWorkerThreads(2);
         config.setTranscodeFfmpegPath("ffmpeg");
         return config;
     }
@@ -291,14 +291,14 @@ class ConfigManagerTest {
     }
 
     @Test
-    void rejectsOutOfRangeTranscodeConcurrency() {
+    void rejectsOutOfRangeWorkerThreads() {
         ConfigManager.Config tooLow = emptyPatch();
-        tooLow.setTranscodeMaxConcurrent(0);
+        tooLow.setWorkerThreads(0);
         ConfigManager.Config tooHigh = emptyPatch();
-        tooHigh.setTranscodeMaxConcurrent(17);
+        tooHigh.setWorkerThreads(65);
 
-        assertTrue(violates(validate(tooLow), "transcodeMaxConcurrent"), "并发上限至少为 1");
-        assertTrue(violates(validate(tooHigh), "transcodeMaxConcurrent"), "并发上限最多为 16");
+        assertTrue(violates(validate(tooLow), "workerThreads"), "处理线程数至少为 1");
+        assertTrue(violates(validate(tooHigh), "workerThreads"), "处理线程数最多为 64");
     }
 
     @Test

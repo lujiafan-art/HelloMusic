@@ -130,7 +130,8 @@ public final class HelloMusicApplication {
 
         HttpGateway httpGateway = new HttpGateway(portOf(configManager), scannerService,
                 preloadService, new UnixSocketClient(socketPath, mapper), mapper,
-                configManager.getControlToken(), transcodeService);
+                configManager.getControlToken(), transcodeService,
+                configManager.getWorkerThreads());
         try {
             httpGateway.start();
         } catch (Exception e) {

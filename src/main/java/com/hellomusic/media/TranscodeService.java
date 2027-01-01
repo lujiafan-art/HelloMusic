@@ -32,18 +32,18 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
  * 服务端音频转码服务（数据面只读）。
  *
  * <p>把任意受支持的音频格式实时转码成 ADTS 裸 AAC 流，供客户端统一播放。封装 FFmpeg 软依赖
- * 检测、命令构造、子进程生命周期与并发限流。转码是纯数据面能力，绝不写业务状态。</p>
+ * 检测、命令构造与子进程生命周期。转码是纯数据面能力，绝不写业务状态。</p>
  *
  * <p>FFmpeg 是软依赖：构造时检测一次并缓存结果；可用才支持转码，不可用（或
- * {@code transcodeEnabled=0}）时 {@link #acquire()} 抛 {@link UnavailableException}，
- * 由调用方回退到原文件直通。</p>
+ * {@code transcodeEnabled=0}）时 {@link #isAvailable()} 返回 {@code false}，
+ * 由调用方回退到原文件直通。转码并发由数据面的 worker 串行模型天然限制
+ * （每 worker 同一时刻只跑一个 FFmpeg），不再在服务内部用信号量二次限流。</p>
  *
  * <p>子进程生命周期：{@link #stream} 阻塞地把 FFmpeg 的 stdout（ADTS 流）拷贝到 HTTP 响应；
  * 客户端中途断开时，对响应流的写会抛 {@link IOException}，从而进入 {@code finally} 里杀掉
@@ -58,54 +58,22 @@ public class TranscodeService {
 
     private final ConfigManager configManager;
     private volatile Availability availability;
-    /** 并发转码信号量：非阻塞限流，超限抛 {@link BusyException}，避免占满 HTTP 线程池。 */
-    private final Semaphore concurrency;
 
     public TranscodeService(ConfigManager configManager) {
         this.configManager = configManager;
-        this.concurrency = new Semaphore(configManager.getTranscodeMaxConcurrent());
         this.availability = detectFfmpeg();
         if (availability == Availability.AVAILABLE) {
-            log.info("已检测到 FFmpeg，服务端转码可用（码率 {} kbps，并发上限 {}）",
-                    configManager.getTranscodeBitrate(), configManager.getTranscodeMaxConcurrent());
+            log.info("已检测到 FFmpeg，服务端转码可用（码率 {} kbps）",
+                    configManager.getTranscodeBitrate());
         } else {
             log.warn("未检测到 FFmpeg（{}），转码不可用，/stream 将回退直通原文件",
                     configManager.getTranscodeFfmpegPath());
         }
     }
 
-    // ===== 并发租约 =====
-
-    /**
-     * 占用一个转码槽；FFmpeg 不可用或转码被关闭抛 {@link UnavailableException}，
-     * 并发已满抛 {@link BusyException}。
-     */
-    public Lease acquire() throws UnavailableException, BusyException {
-        if (!configManager.isTranscodeEnabled() || availability != Availability.AVAILABLE) {
-            throw new UnavailableException();
-        }
-        if (!concurrency.tryAcquire()) {
-            throw new BusyException();
-        }
-        return new Lease(concurrency);
-    }
-
-    /** 转码槽租约：{@link #close()} 释放信号量，供调用方 try-with-resources 使用。 */
-    public static final class Lease implements AutoCloseable {
-        private final Semaphore semaphore;
-        private boolean released;
-
-        public Lease(Semaphore semaphore) {
-            this.semaphore = semaphore;
-        }
-
-        @Override
-        public void close() {
-            if (!released) {
-                released = true;
-                semaphore.release();
-            }
-        }
+    /** 转码是否可用：已启用且 FFmpeg 可执行。不可用时数据面回退直通原文件。 */
+    public boolean isAvailable() {
+        return configManager.isTranscodeEnabled() && availability == Availability.AVAILABLE;
     }
 
     // ===== 转码流 =====
@@ -256,13 +224,4 @@ public class TranscodeService {
         return 0;
     }
 
-    // ===== 异常 =====
-
-    /** FFmpeg 不可用（未安装 / 转码被关闭）。 */
-    public static final class UnavailableException extends Exception {
-    }
-
-    /** 并发转码已满。 */
-    public static final class BusyException extends Exception {
-    }
 }

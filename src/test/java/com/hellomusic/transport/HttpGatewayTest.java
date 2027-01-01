@@ -40,7 +40,6 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.Semaphore;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -237,7 +236,7 @@ class HttpGatewayTest {
         tmp.toFile().deleteOnExit();
 
         TranscodeService transcode = mock(TranscodeService.class);
-        when(transcode.acquire()).thenReturn(new TranscodeService.Lease(mock(Semaphore.class)));
+        when(transcode.isAvailable()).thenReturn(true);
 
         gateway = gatewayWithTranscode(transcode, tmp, "mp3");
         gateway.start();
@@ -252,23 +251,6 @@ class HttpGatewayTest {
     }
 
     @Test
-    void streamReturns503WhenTranscodeBusy() throws Exception {
-        Path tmp = Files.createTempFile("hellomusic-transcode", ".mp3");
-        Files.write(tmp, new byte[1000]);
-        tmp.toFile().deleteOnExit();
-
-        TranscodeService transcode = mock(TranscodeService.class);
-        when(transcode.acquire()).thenThrow(new TranscodeService.BusyException());
-
-        gateway = gatewayWithTranscode(transcode, tmp, "mp3");
-        gateway.start();
-
-        HttpResponse<byte[]> resp = get(gateway, "/stream/A");
-
-        assertEquals(503, resp.statusCode(), "并发已满应返回 503");
-    }
-
-    @Test
     void streamFallsBackToPassthroughWhenTranscodeUnavailable() throws Exception {
         byte[] content = new byte[5000];
         for (int i = 0; i < content.length; i++) {
@@ -279,7 +261,7 @@ class HttpGatewayTest {
         tmp.toFile().deleteOnExit();
 
         TranscodeService transcode = mock(TranscodeService.class);
-        when(transcode.acquire()).thenThrow(new TranscodeService.UnavailableException());
+        when(transcode.isAvailable()).thenReturn(false);
 
         gateway = gatewayWithTranscode(transcode, tmp, "mp3");
         gateway.start();

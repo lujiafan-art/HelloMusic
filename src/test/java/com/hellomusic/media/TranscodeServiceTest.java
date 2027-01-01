@@ -61,7 +61,6 @@ class TranscodeServiceTest {
         ConfigManager config = mock(ConfigManager.class);
         when(config.isTranscodeEnabled()).thenReturn(true);
         when(config.getTranscodeBitrate()).thenReturn(128);
-        when(config.getTranscodeMaxConcurrent()).thenReturn(2);
         when(config.getTranscodeFfmpegPath()).thenReturn("ffmpeg");
         return config;
     }
@@ -83,35 +82,6 @@ class TranscodeServiceTest {
         assertEquals(0, TranscodeService.parseStartSeconds("start=abc"), "非数字应回到 0");
     }
 
-    // ===== 并发限流 =====
-
-    @Test
-    void acquireBlocksBeyondConcurrencyLimit() throws Exception {
-        assumeTrue(ffmpegAvailable(), "需要 ffmpeg 可用");
-        ConfigManager config = configStub();
-        when(config.getTranscodeMaxConcurrent()).thenReturn(1);
-        TranscodeService svc = new TranscodeService(config);
-
-        TranscodeService.Lease first = svc.acquire();
-        try {
-            assertThrows(TranscodeService.BusyException.class, svc::acquire);
-        } finally {
-            first.close();
-        }
-        try (TranscodeService.Lease again = svc.acquire()) {
-            // 释放后可再次获取
-        }
-    }
-
-    @Test
-    void acquireThrowsUnavailableWhenDisabled() throws Exception {
-        ConfigManager config = configStub();
-        when(config.isTranscodeEnabled()).thenReturn(false);
-        TranscodeService svc = new TranscodeService(config);
-
-        assertThrows(TranscodeService.UnavailableException.class, svc::acquire);
-    }
-
     // ===== 转码输出 =====
 
     @Test
@@ -122,9 +92,7 @@ class TranscodeServiceTest {
 
         TranscodeService svc = new TranscodeService(configStub());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (TranscodeService.Lease lease = svc.acquire()) {
-            svc.stream(wav.toFile(), 0, out);
-        }
+        svc.stream(wav.toFile(), 0, out);
 
         byte[] bytes = out.toByteArray();
         assertTrue(bytes.length > 0, "应输出非空 ADTS 流");
@@ -149,11 +117,7 @@ class TranscodeServiceTest {
             }
         };
 
-        assertThrows(IOException.class, () -> {
-            try (TranscodeService.Lease lease = svc.acquire()) {
-                svc.stream(wav.toFile(), 0, disconnecting);
-            }
-        });
+        assertThrows(IOException.class, () -> svc.stream(wav.toFile(), 0, disconnecting));
     }
 
     /** 手写最小锯齿波 WAV（44 字节 RIFF 头 + 非零 PCM），纯 JDK 生成、无外部依赖。 */

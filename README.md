@@ -10,9 +10,9 @@
 扫描本机的音乐目录，提取标签与时长，在局域网里用 UDP 广播自我通告。**完全脱离 Spring**，纯 JDK 21 实现：**对外统一走 HTTP**，控制面以 **Unix Socket 为唯一实现**，HTTP 只是它的「外壳」——
 
 - **控制面 · Unix Socket（唯一实现）+ HTTP 外壳**：控制面逻辑的唯一入口是 `CommandDispatcher`，且它**只被本机 Unix domain socket 服务器**调用（JSON 行协议：每请求一行 JSON、每响应一行 JSON，零 TCP/IP 协议栈、内核零拷贝、不占端口）；局域网 / 远程客户端通过 **HTTP `POST /control`** 访问，但 HTTP 只是把命令转发给 Unix Socket 的**外壳**，不是独立的控制路径，命令集与权限完全一致、且**默认无鉴权**；
-- **数据面 · HTTP**：浏览器 `<audio>` 与局域网播放器通过 JDK 内置 `com.sun.net.httpserver` 拉取**音频流 / 封面 / 歌词**三个只读媒体端点（支持 HTTP Range 拖动）。
+- **数据面 · HTTP**：浏览器 `<audio>` 与局域网播放器通过自建的 boss/worker HTTP 层（`ServerSocketChannel`/`SocketChannel`：1 个管理线程 + N 个处理线程）拉取**音频流 / 封面 / 歌词**三个只读媒体端点（支持 HTTP Range 拖动）。
 
-控制面与数据面共用一个 HTTP 门（`com.sun.net.httpserver`），因此**对外就是一组 HTTP 端点**：`POST /control` + `GET /stream /cover /lyrics`。没有数据库、没有前端构建、没有外部服务依赖，`java -jar` 一条命令就能跑起来。⚠️ 注意：`POST /control` 网络可达且**默认无鉴权**（可配置 `controlToken` 启用令牌鉴权），未配置时任何能访问该端口的客户端都能执行全部控制命令（详见[安全提示](#安全提示)）。
+控制面与数据面共用一个 HTTP 门（自建 boss/worker HTTP 层），因此**对外就是一组 HTTP 端点**：`POST /control` + `GET /stream /cover /lyrics`。没有数据库、没有前端构建、没有外部服务依赖，`java -jar` 一条命令就能跑起来。⚠️ 注意：`POST /control` 网络可达且**默认无鉴权**（可配置 `controlToken` 启用令牌鉴权），未配置时任何能访问该端口的客户端都能执行全部控制命令（详见[安全提示](#安全提示)）。
 
 ---
 
@@ -99,7 +99,7 @@
 | JDK | 21+ | `pom.xml` 中 `maven.compiler.release=21`，低版本无法编译 |
 | Maven | 3.6+ | 构建与测试 |
 
-> 无需任何应用服务器或框架：HTTP 数据面用 JDK 内置 `com.sun.net.httpserver`，控制面用 JDK 内置 `ServerSocketChannel`（`StandardProtocolFamily.UNIX`）。
+> 无需任何应用服务器或框架：HTTP 数据面与控制面外壳用自建的 boss/worker HTTP 层（JDK `ServerSocketChannel`/`SocketChannel`），控制面唯一实现用 JDK `ServerSocketChannel`（`StandardProtocolFamily.UNIX`）。
 
 ---
 
@@ -197,7 +197,7 @@ print(s.recv(4096).decode())
   "lastPlayMode" : "FORWARD",
   "transcodeEnabled" : 1,
   "transcodeBitrate" : 128,
-  "transcodeMaxConcurrent" : 2,
+  "workerThreads" : 2,
   "transcodeFfmpegPath" : "ffmpeg"
 }
 ```
@@ -223,7 +223,7 @@ print(s.recv(4096).decode())
 | `lastPlayMode` | String | `"FORWARD"` | — | 上次播放模式，**由程序自动写回**，不建议手改 |
 | `transcodeEnabled` | 0/1 | `1` | 立即 | 是否启用服务端转码（FFmpeg 软依赖，见[音频转码](#音频转码)） |
 | `transcodeBitrate` | int | `128` | 立即 | 转码输出的 AAC 码率（kbps），取值 32-320 |
-| `transcodeMaxConcurrent` | int | `2` | **需重启** | 并发转码上限，取值 1-16 |
+| `workerThreads` | int | `2` | **需重启** | HTTP 数据面处理线程（worker）个数，取值 1-64；每个 worker 串行转码，FFmpeg 并发 = worker 数 |
 | `transcodeFfmpegPath` | String | `"ffmpeg"` | **需重启** | FFmpeg 可执行文件路径（命令名或绝对路径） |
 
 ### 配置项取值范围
@@ -245,7 +245,7 @@ print(s.recv(4096).decode())
 | `logPath` / `unixSocketPath` | 不能为空或纯空白 |
 | `transcodeEnabled` | 0 或 1 |
 | `transcodeBitrate` | 32 - 320（kbps） |
-| `transcodeMaxConcurrent` | 1 - 16 |
+| `workerThreads` | 1 - 64 |
 | `transcodeFfmpegPath` | 不能为空或纯空白 |
 
 读取配置文件时同样做一次体检：非法项**回退为默认值**并在启动日志里告警，不会让服务带着坏配置启动。
@@ -465,7 +465,7 @@ $BASE --data '{"cmd":"next"}'
 
 ## HTTP 端点
 
-对外只有一扇 HTTP 门（JDK 内置 `com.sun.net.httpserver`），承载**控制面（HTTP `POST /control`）**与**只读数据面**两类内容：
+对外只有一扇 HTTP 门（自建 boss/worker HTTP 层：1 个管理线程 accept + 轮询路由，N 个处理线程串行转码与通信），承载**控制面（HTTP `POST /control`）**与**只读数据面**两类内容：
 
 | 端点 | 方法 | 说明 |
 | --- | --- | --- |
@@ -482,7 +482,7 @@ $BASE --data '{"cmd":"next"}'
 
 - **触发**：默认转码，无需参数；seek 用时间参数 `?start=<秒>`（ADTS 是 VBR 裸流，字节偏移≠时间偏移，不支持 HTTP 字节 `Range`）。
 - **响应**：`200` + chunked，`Content-Type: audio/aac`、`Accept-Ranges: none`，并带 `X-Duration`（总时长秒）、`X-Start-Offset`（`start>0` 时）。
-- **码率 / 并发**：`transcodeBitrate`（默认 128 kbps）；并发上限 `transcodeMaxConcurrent`（默认 2，超限返回 `503`）。
+- **码率 / 并发**：`transcodeBitrate`（默认 128 kbps）；并发由数据面处理线程数 `workerThreads`（默认 2）决定——每个处理线程串行转码，同一时刻的 FFmpeg 并发 = 处理线程数。
 - **回退**：FFmpeg 不可用或 `transcodeEnabled=0` 时，回退原文件直通（此时才支持 HTTP `Range` 与 `X-Preloaded` 预载命中）。
 
 ---
@@ -582,7 +582,7 @@ HelloMusic/
 │   ├── control/
 │   │   └── CommandDispatcher.java   # 控制面命令路由：唯一入口，仅被 UnixSocketServer 调用
 │   ├── transport/
-│   │   ├── HttpGateway.java         # 统一 HTTP 门：控制面 POST /control（外壳，转发给 Unix Socket）+ 数据面 /stream /cover /lyrics
+│   │   ├── HttpGateway.java         # 统一 HTTP 门（boss/worker：1 管理线程 + N 处理线程）：控制面 POST /control（外壳）+ 数据面 /stream /cover /lyrics
 │   │   ├── UnixSocketServer.java    # 控制面唯一实现：Unix Socket + JSON 行协议
 │   │   └── UnixSocketClient.java    # 控制面客户端：HTTP 外壳用它把命令转发给本机 Unix Socket
 │   ├── service/
@@ -607,7 +607,7 @@ HelloMusic/
 │   ├── media/
 │   │   ├── MetadataExtractor.java   # 元数据提取（jaudiotagger + 文件名兜底），封面/歌词按需提取
 │   │   ├── Mp3DurationParser.java   # MP3 时长兜底解析（CBR 估算 + Xing/VBRI 头部）
-│   │   └── TranscodeService.java    # 服务端转码：FFmpeg 软依赖检测 + ADTS AAC 转码 + 并发限流
+│   │   └── TranscodeService.java    # 服务端转码：FFmpeg 软依赖检测 + ADTS AAC 转码（并发由 worker 串行模型限制）
 │   └── util/
 │       ├── Json.java                # 统一 ObjectMapper 工厂（注册 JavaTimeModule）
 │       ├── JsonFiles.java           # JSON 原子落盘（临时文件 + 原子替换）
@@ -635,7 +635,7 @@ HelloMusic/
 
 | 技术 | 版本 | 用途 |
 | --- | --- | --- |
-| Java | 21 | 语言与运行时（含内置 `com.sun.net.httpserver` 与 Unix Socket 支持） |
+| Java | 21 | 语言与运行时（含 JDK NIO `ServerSocketChannel`/`SocketChannel` 与 Unix Socket 支持） |
 | Jackson | 2.15.3 | JSON 序列化（databind + datatype-jsr310，已注册 JavaTimeModule） |
 | SLF4J + Logback | 2.0.9 / 1.4.11 | 统一日志门面（全项目唯一日志出口） |
 | Bean Validation | Hibernate Validator 8.0.1.Final | 配置字段校验（jakarta.validation-api 3.0.2 + tomcat-embed-el 提供 jakarta.el） |
@@ -644,7 +644,7 @@ HelloMusic/
 | Maven | 3.6+ | 构建与测试 |
 | JUnit 5 | 5.10.1 | 单元测试 |
 
-> **不再依赖 Spring / Spring Boot**：控制面用 `ServerSocketChannel`（Unix domain socket），数据面用 `com.sun.net.httpserver`，定时任务用 `ScheduledExecutorService`，依赖注入改为 `HelloMusicApplication` 里的手动装配。打出的 fat jar 由 `maven-shade-plugin` 生成，`java -jar` 直接运行。
+> **不再依赖 Spring / Spring Boot**：控制面用 `ServerSocketChannel`（Unix domain socket），HTTP 数据面与控制面外壳用自建的 boss/worker HTTP 层（`ServerSocketChannel`/`SocketChannel`），定时任务用 `ScheduledExecutorService`，依赖注入改为 `HelloMusicApplication` 里的手动装配。打出的 fat jar 由 `maven-shade-plugin` 生成，`java -jar` 直接运行。
 
 ---
 
@@ -746,7 +746,7 @@ jaudiotagger 会尝试 UTF-8/GBK 解码；确实没有标签的文件会走文�
 
 - HTTP `POST /control` 请求体上限 256KB，超过返回 `413`；
 - Unix Socket 单行请求上限 64KB，超过即断开连接；
-- 三处网络 / 后台线程池均为有界（固定并发 + 有界队列），恶意并发连接不会无限扩张线程。
+- 网络 / 后台线程均为有界：HTTP 数据面是「1 个管理线程 + N 个处理线程（各有界队列）」的 boss/worker 模型，控制面与扫描/预载各用有界线程池，恶意并发连接不会无限扩张线程。
 
 ---
 

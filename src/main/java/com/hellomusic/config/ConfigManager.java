@@ -74,8 +74,10 @@ public class ConfigManager {
     public static final int DEFAULT_RESCAN_INTERVAL = 300_000;
     /** 转码输出的默认 AAC 码率（kbps）。 */
     public static final int DEFAULT_TRANSCODE_BITRATE = 128;
-    /** 并发转码上限的默认值。 */
-    public static final int DEFAULT_TRANSCODE_MAX_CONCURRENT = 2;
+    /** 数据面处理线程（worker）个数的默认值：每个 worker 串行转码，FFmpeg 并发 = worker 数。 */
+    public static final int DEFAULT_WORKER_THREADS = 2;
+    /** {@code workerThreads} 的上限，避免配置写错一个天文数字把线程开爆。 */
+    public static final int MAX_WORKER_THREADS = 64;
     /** FFmpeg 可执行文件的默认路径（命令名，依赖 PATH）。 */
     public static final String DEFAULT_FFMPEG_PATH = "ffmpeg";
 
@@ -234,7 +236,7 @@ public class ConfigManager {
             case "unixSocketPath" -> config.unixSocketPath = null;
             case "transcodeEnabled" -> config.transcodeEnabled = null;
             case "transcodeBitrate" -> config.transcodeBitrate = null;
-            case "transcodeMaxConcurrent" -> config.transcodeMaxConcurrent = null;
+            case "workerThreads" -> config.workerThreads = null;
             case "transcodeFfmpegPath" -> config.transcodeFfmpegPath = null;
             default -> { /* 未映射的字段：已告警，值保持原样 */ }
         }
@@ -260,7 +262,7 @@ public class ConfigManager {
         // 转码（默认开启；软依赖 FFmpeg，不可用则回退直通）
         defaultConfig.setTranscodeEnabled(1);
         defaultConfig.setTranscodeBitrate(DEFAULT_TRANSCODE_BITRATE);
-        defaultConfig.setTranscodeMaxConcurrent(DEFAULT_TRANSCODE_MAX_CONCURRENT);
+        defaultConfig.setWorkerThreads(DEFAULT_WORKER_THREADS);
         defaultConfig.setTranscodeFfmpegPath(DEFAULT_FFMPEG_PATH);
         return defaultConfig;
     }
@@ -318,8 +320,8 @@ public class ConfigManager {
         if (!Objects.equals(before.controlToken, after.controlToken)) {
             log.warn("controlToken 已变更，需重启服务后生效（HTTP 控制面鉴权已绑定启动时令牌）");
         }
-        if (!Objects.equals(before.transcodeMaxConcurrent, after.transcodeMaxConcurrent)) {
-            log.warn("transcodeMaxConcurrent 已变更，需重启服务后生效（并发上限已绑定启动时信号量）");
+        if (!Objects.equals(before.workerThreads, after.workerThreads)) {
+            log.warn("workerThreads 已变更，需重启服务后生效（处理线程数已绑定启动时的 worker 池）");
         }
         if (!Objects.equals(before.transcodeFfmpegPath, after.transcodeFfmpegPath)) {
             log.warn("transcodeFfmpegPath 已变更，需重启服务后生效（FFmpeg 已在启动时检测）");
@@ -363,8 +365,7 @@ public class ConfigManager {
         merged.controlToken = patch.controlToken != null ? patch.controlToken : base.controlToken;
         merged.transcodeEnabled = patch.transcodeEnabled != null ? patch.transcodeEnabled : base.transcodeEnabled;
         merged.transcodeBitrate = patch.transcodeBitrate != null ? patch.transcodeBitrate : base.transcodeBitrate;
-        merged.transcodeMaxConcurrent = patch.transcodeMaxConcurrent != null
-                ? patch.transcodeMaxConcurrent : base.transcodeMaxConcurrent;
+        merged.workerThreads = patch.workerThreads != null ? patch.workerThreads : base.workerThreads;
         merged.transcodeFfmpegPath = patch.transcodeFfmpegPath != null
                 ? patch.transcodeFfmpegPath : base.transcodeFfmpegPath;
         return merged;
@@ -458,10 +459,10 @@ public class ConfigManager {
         return v != null ? v : DEFAULT_TRANSCODE_BITRATE;
     }
 
-    /** 并发转码上限；未配置时回退默认 {@link #DEFAULT_TRANSCODE_MAX_CONCURRENT}。 */
-    public int getTranscodeMaxConcurrent() {
-        Integer v = config.getTranscodeMaxConcurrent();
-        return v != null ? v : DEFAULT_TRANSCODE_MAX_CONCURRENT;
+    /** 数据面处理线程（worker）个数；未配置时回退默认 {@link #DEFAULT_WORKER_THREADS}。 */
+    public int getWorkerThreads() {
+        Integer v = config.getWorkerThreads();
+        return v != null ? v : DEFAULT_WORKER_THREADS;
     }
 
     /** FFmpeg 可执行文件路径（命令名或绝对路径）；未配置时回退默认 {@link #DEFAULT_FFMPEG_PATH}。 */
@@ -607,10 +608,10 @@ public class ConfigManager {
         @Max(value = 320, message = "转码码率取值范围为 32-320 kbps")
         private Integer transcodeBitrate;
 
-        /** 并发转码上限。 */
-        @Min(value = 1, message = "并发转码上限取值范围为 1-16")
-        @Max(value = 16, message = "并发转码上限取值范围为 1-16")
-        private Integer transcodeMaxConcurrent;
+        /** 数据面处理线程（worker）个数，每个 worker 串行转码。 */
+        @Min(value = 1, message = "处理线程数取值范围为 1-64")
+        @Max(value = 64, message = "处理线程数取值范围为 1-64")
+        private Integer workerThreads;
 
         /** FFmpeg 可执行文件路径（命令名或绝对路径）。 */
         @Pattern(regexp = ".*\\S.*", message = "FFmpeg 路径不能是空字符串或纯空白")
@@ -654,10 +655,8 @@ public class ConfigManager {
         public void setTranscodeEnabled(Integer transcodeEnabled) { this.transcodeEnabled = transcodeEnabled; }
         public Integer getTranscodeBitrate() { return transcodeBitrate; }
         public void setTranscodeBitrate(Integer transcodeBitrate) { this.transcodeBitrate = transcodeBitrate; }
-        public Integer getTranscodeMaxConcurrent() { return transcodeMaxConcurrent; }
-        public void setTranscodeMaxConcurrent(Integer transcodeMaxConcurrent) {
-            this.transcodeMaxConcurrent = transcodeMaxConcurrent;
-        }
+        public Integer getWorkerThreads() { return workerThreads; }
+        public void setWorkerThreads(Integer workerThreads) { this.workerThreads = workerThreads; }
         public String getTranscodeFfmpegPath() { return transcodeFfmpegPath; }
         public void setTranscodeFfmpegPath(String transcodeFfmpegPath) {
             this.transcodeFfmpegPath = transcodeFfmpegPath;
